@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solar flying wing · loiter around home</title>
+<style>
+  :root { --paper:#fbfaf7; --ink:#141414; --ink2:#666359; --rule:#d8d4ca; --faint:#ece9e1; --sun:#b7791f; --adapt:#b0372b; --ghost:#9c988d; }
+  html, body { margin:0; height:100%; background:var(--paper); color:var(--ink);
+    font: 13px/1.3 Helvetica, Arial, sans-serif; overflow:hidden; }
+  #bar { position:fixed; left:0; right:0; bottom:0; height:38px; display:flex; align-items:center; gap:8px;
+    padding:0 12px; border-top:1px solid var(--rule); background:var(--paper); }
+  #bar label { color:var(--ink2); }
+  #bar select, #bar button { font:12px Helvetica, Arial, sans-serif; background:var(--paper); color:var(--ink);
+    border:1px solid var(--ink2); border-radius:0; padding:3px 6px; }
+  #bar button.on { background:var(--ink); color:var(--paper); }
+  #bar input[type=range] { flex:1; accent-color:var(--ink); }
+  #tlab { font:12px Menlo, monospace; min-width:120px; text-align:right; }
+  canvas { display:block; }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="bar">
+  <button id="play">Pause</button>
+  <label>Solar</label><select id="mode"></select>
+  <label>Panels</label><select id="panel"><option value="bought">purchased 4 × 0.55 W</option><option value="c60">C60 wing (what-if)</option></select>
+  <label>MPPT</label><select id="tracker"></select>
+  <label>Autopilot</label><select id="ap"></select>
+  <span id="speeds"></span>
+  <input id="scrub" type="range" min="0" max="240" step="0.1" value="0">
+  <span id="tlab"></span>
+</div>
+<script>
+const D = /*DATA*/null;
+const C = { paper:"#fbfaf7", ink:"#141414", ink2:"#666359", rule:"#d8d4ca", faint:"#ece9e1", sun:"#b7791f",
+            adapt:"#b0372b", ghost:"#9c988d" };
+const SHORT = {"HBWO (beluga, hybrid)":"HBWO","BWO (beluga, plain)":"BWO","PSO":"PSO","P&O":"P&O"};
+const ORB=[24,132,560,560], WING=[590,132,1180,560], PVB=[1205,150,1580,392], MFB=[1205,430,1580,560];
+const GY=656, ENB=[1010,586,1580,752], CH=[70,792,1560,866];
+const HALF=[[0,139],[405,-61],[405,-231],[75,-105],[50,-62],[24,-62],[24,-150],[0,-155]];
+const FX = {
+  energy:["BATTERY ENERGY BALANCE","E(t) = E₀ − ∫ ( P_load − η_mppt · P_pv ) dt"],
+  init:["HBWO · HYBRID START (MR1, eq. 27-31)","X = X_op  if r < α,   else  lb + (ub − lb)·z,   z ← μ z (1 − z)"],
+  explore:["HBWO · EXPLORATION (pair swimming)","X(T+1) = X_i + (X_r − X_i)(1 + r₁) sin 2πr₂"],
+  exploit:["HBWO · EXPLOITATION (Lévy flight)","X(T+1) = r₃ X_best − r₄ X_i + C₁ · LF · (X_r − X_i)"],
+  fall:["HBWO · WHALE FALL","X(T+1) = r₅ X_i − r₆ X_r + r₇ X_step"],
+  pso:["PSO SEARCH","v ← w v + c₁ r₁ (p_best − x) + c₂ r₂ (g_best − x)"],
+  mfac:["MFAC · ADAPTIVE CORRECTION (MR2, eq. 29)","Δu(k) = φ̂₃ / (λ + φ̂₃²) · [ ρ (y_d − y) − ρ φ̂₁ Δy(k) − ρ φ̂₂ Δy(k−1) ]"],
+  tecs:["TECS · TOTAL ENERGY → THROTTLE","δ_t = T_ff + K_P (E_T,c − E_T) + K_I ∫ (E_T,c − E_T) dt"],
+  l1:["L1 LOITER (AP_L1_Control)","a_lat = ω² e_r + 2ζω ė_r + V_t² / R,     φ_c = atan(a_lat / g)"],
+  cloud:["CLOUD OVER THE WING","P_pv ≈ N · V_mp · I_sc · G / 1000"],
+};
+const V = D.values;
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+let S=1, OX=0, OY=0, dpr=window.devicePixelRatio||1;
+let sel = {mode:D.modes[0], panel:"bought", tracker:D.trackers[0], ap:1};
+let view=null, t=0, speed=2, playing=true, last=null, propA=0, flowPh=0;
+let streaks=[]; { let s=3; const rnd=()=>{ s=(s*16807)%2147483647; return s/2147483647; };
+  for (let i=0;i<26;i++) streaks.push([ORB[0]+10+rnd()*(ORB[2]-ORB[0]-20), ORB[1]+20+rnd()*(ORB[3]-ORB[1]-30)]); }
+
+// ---------------------------------------------------------------- UI
+function fill(id, arr, val, lab) { const s=document.getElementById(id); s.innerHTML="";
+  arr.forEach((a,i)=>{ const o=document.createElement("option"); o.value=val?val(a,i):a; o.textContent=lab?lab(a):a; s.appendChild(o); }); }
+fill("mode", D.modes); fill("tracker", D.trackers); fill("ap", D.autopilots, (a,i)=>i);
+document.getElementById("ap").value = "1";
+["mode","panel","tracker","ap"].forEach(id=>document.getElementById(id).addEventListener("change", e=>{
+  sel[id] = id==="ap" ? +e.target.value : e.target.value; build(); }));
+const sp = document.getElementById("speeds");
+[0.5,1,2,4,8,16].forEach(x=>{ const b=document.createElement("button"); b.textContent=x+"×"; b.onclick=()=>{speed=x; marks();}; b.dataset.s=x; sp.appendChild(b); });
+function marks(){ sp.querySelectorAll("button").forEach(b=>b.classList.toggle("on", +b.dataset.s===speed)); }
+marks();
+document.getElementById("play").onclick = ()=>{ playing=!playing; document.getElementById("play").textContent=playing?"Pause":"Play"; };
+document.getElementById("scrub").addEventListener("input", e=>{ t=+e.target.value; });
+window.addEventListener("keydown", e=>{ if (e.code==="Space") { e.preventDefault(); document.getElementById("play").click(); }});
+
+// ---------------------------------------------------------------- data view
+function build() {
+  const fmode = sel.mode===D.modes[2] ? "nosolar" : "solar";
+  const fpanel = fmode==="nosolar" ? "bought" : sel.panel;
+  const F = D.flights[`${fpanel}|${fmode}|${sel.ap}`], G = D.flights[`${fpanel}|${fmode}|${1-sel.ap}`];
+  const a = F.a, n = a.t.length;
+  const charging = sel.mode===D.modes[0];
+  const P = fmode==="solar" ? D.panels[sel.panel] : null;
+  // battery state in the window
+  const soc = new Float64Array(n); let q = V.soc0/100;
+  for (let i=0;i<n;i++) { const dt = i? a.t[i]-a.t[i-1] : 0;
+    const pin = (charging && P) ? a["P_"+sel.tracker][i]*V.mppt_eff : 0;
+    q -= (a.p_load[i]-pin)/Math.max(a.v_bat[i],1)*dt/(V.cap*3600); soc[i]=q; }
+  const ev=[];
+  if (V.gust_t>0) ev.push([V.gust_t, `gust ${V.gust_v.toFixed(0)} m/s`, 8]);
+  if (V.mass_t>0 && V.mass_dm!==0) ev.push([V.mass_t, `payload ${V.mass_dm>0?"+":""}${V.mass_dm.toFixed(0)} g`, 12]);
+  if (V.elevon_t>0) ev.push([V.elevon_t, `elevons ${V.elevon_eff.toFixed(0)} %`, 10]);
+  if (V.cloud_t>0 && V.cloud_len>0 && P) ev.push([V.cloud_t, "cloud", V.cloud_len]);
+  const find=(label, ai, trk)=>D.cases.find(c=>c.label===label && c.autopilot===D.autopilots[ai] && (!trk || c.tracker===trk));
+  const sh = SHORT[sel.tracker];
+  const c0=find("No solar parts", sel.ap), c1=find("Panels fitted, MPPT off",1),
+        c2=find("Panels + "+sh, sel.ap, sel.tracker)||find("Panels + "+sh, 1, sel.tracker), c3=find("C60 wing (what-if) + HBWO",1);
+  const rows=[];
+  if (c0) rows.push(["No solar parts", c0.t_end, `${(c0.mass*1000).toFixed(0)} g · ${c0.p_load.toFixed(1)} W`, sel.mode===D.modes[2]]);
+  if (c1) rows.push(["Panels on board, not charging", c1.t_end, `${(c1.mass*1000).toFixed(0)} g · +${((c1.mass-c0.mass)*1000).toFixed(0)} g`, sel.mode===D.modes[1]]);
+  if (c2) rows.push([`Purchased panels + ${sh}`, c2.t_end, `${c2.e_sun.toFixed(2)} Wh from the sun`, sel.mode===D.modes[0] && sel.panel==="bought"]);
+  if (c3) rows.push(["C60 wing (what-if) + HBWO", c3.t_end, `${c3.e_sun.toFixed(1)} Wh from the sun`, sel.mode===D.modes[0] && sel.panel==="c60"]);
+  view = { a, g:G.a, s:F.s, soc, n, T:a.t[n-1], P, charging, adaptive:sel.ap===1, ev, rows,
+           key:`${fpanel}|${fmode}|${sel.ap}`, vstall:D.v_stall[`${fpanel}|${fmode}|${sel.ap}`],
+           apShort: sel.ap===1?"PID + MFAC":"ArduPilot PID", ghShort: sel.ap===1?"ArduPilot PID":"PID + MFAC" };
+  if (P) { let vm=1, pm=0.1; for (let i=0;i<n;i+=10){ vm=Math.max(vm,a.curve[i][0][0]); pm=Math.max(pm, Math.max(...a.curve[i][1])); }
+    view.vmax=vm*1.05; view.pmax=pm*1.15; let pa=0.1; for (const x of a.p_avail) pa=Math.max(pa,x); view.pa=pa*1.1; }
+  let hm=3; for (const x of a.h) hm=Math.max(hm,Math.abs(x-V.alt_rel)); for (const x of G.a.h) hm=Math.max(hm,Math.abs(x-V.alt_rel)); view.hmax=hm;
+  document.getElementById("scrub").max = view.T;
+  if (t>view.T) t=0;
+}
+
+function sample(t) {
+  const a=view.a, n=view.n, x=Math.min(Math.max(t*5,0), n-1.001), i=Math.floor(x), f=x-i, s={i, j:Math.round(x)};
+  for (const k in a) { const arr=a[k]; if (typeof arr[0]==="number") s[k]=arr[i]+(arr[i+1]-arr[i])*f; }
+  for (const k of ["psi","sun_az"]) { let d=(a[k][i+1]-a[k][i]+Math.PI)%(2*Math.PI); if (d<0) d+=2*Math.PI; d-=Math.PI; s[k]=a[k][i]+d*f; }
+  s.soc = view.soc[i]+(view.soc[i+1]-view.soc[i])*f;
+  const j=s.j; s.l1=a.l1[j];
+  s.mf = Math.abs(s.u_mf_t1)>0.02 || Math.abs(s.u_mf_t2)>0.01 || Math.abs(s.u_mf_pitch)>1.5;
+  if (view.P) { s.curve=a.curve[j]; s.pop=a.pop[j]; s.fx=a.fx[j]; s.shade=a.shade[j];
+    s.Psel = view.charging ? s["P_"+sel.tracker] : 0; s.Vsel = a["V_"+sel.tracker][j]; s.Vpo = a["V_P&O"][j]; }
+  else s.Psel=0;
+  return s;
+}
+function formula(s) {
+  for (const [t0,lab,dur] of view.ev) {
+    if (lab.startsWith("payload") && t0<=s.t && s.t<=t0+15 && view.adaptive) return ["mfac", "added to the ArduPilot PID output:  u = u_PID + σ u_MFAC"];
+    if (lab.startsWith("gust") && t0-1<=s.t && s.t<=t0+8) return ["tecs", `E_T = ½V² + g h    ·    gust: airspeed ${s.V.toFixed(1)} m/s`];
+    if (lab==="cloud" && t0<=s.t && s.t<=t0+dur) return ["cloud", `direct light cut by ${(100*s.cloud).toFixed(0)} %   ·   HBWO searches again`];
+  }
+  if (view.P && s.pop && s.pop[1] && view.charging && sel.tracker!=="P&O")
+    return [sel.tracker==="PSO"?"pso":s.fx, `α = ${V.hb_alpha}  β = ${V.hb_beta}  μ = ${V.hb_mu}  ·  ${V.hb_pop} belugas, ${V.hb_iter} iterations`];
+  if (s.l1 || Math.abs(s.xtrack)>4) return ["l1", `ω = 2π / NAVL1_PERIOD   ·   radial error ${s.xtrack>=0?"+":""}${s.xtrack.toFixed(1)} m`];
+  if (view.adaptive && s.mf && Math.floor(s.t/12)%2===1) return ["mfac", "added to the ArduPilot PID output:  u = u_PID + σ u_MFAC"];
+  const ps = s.Psel*V.mppt_eff;
+  return ["energy", view.P ? `P_load ${s.p_load.toFixed(1)} W   ·   η·P_pv ${ps.toFixed(2)} W   ·   net ${(s.p_load-ps).toFixed(1)} W`
+                           : `P_load ${s.p_load.toFixed(1)} W   ·   no solar input`];
+}
+
+// ---------------------------------------------------------------- drawing helpers
+const X=x=>OX+x*S, Y=y=>OY+y*S;
+function font(px, w="normal", fam="Helvetica, Arial, sans-serif", st="normal") { ctx.font=`${st} ${w} ${px*S}px ${fam}`; }
+const MONO="Menlo, Consolas, monospace", SERIF="'Times New Roman', Times, serif";
+function text(x,y,s,size=13,anchor="start",o={}) {
+  font(size, o.bold?"bold":"normal", o.mono?MONO:o.serif?SERIF:"Helvetica, Arial, sans-serif", o.italic?"italic":"normal");
+  ctx.fillStyle=o.fill||C.ink; ctx.textAlign=anchor==="middle"?"center":anchor==="end"?"right":"left"; ctx.textBaseline="middle";
+  String(s).split("\n").forEach((l,i)=>ctx.fillText(l, X(x), Y(y+i*size*1.15)));
+}
+function path(pts){ ctx.beginPath(); pts.forEach((p,i)=> i?ctx.lineTo(X(p[0]),Y(p[1])):ctx.moveTo(X(p[0]),Y(p[1]))); }
+function line(pts, col=C.ink, w=1.4, dash=null, off=0) { path(pts); ctx.strokeStyle=col; ctx.lineWidth=Math.max(1,w*S);
+  ctx.setLineDash(dash?dash.map(d=>d*S):[]); ctx.lineDashOffset=off; ctx.lineCap="round"; ctx.lineJoin="round"; ctx.stroke(); ctx.setLineDash([]); }
+function poly(pts, f, o=C.ink, w=1.2) { path(pts); ctx.closePath(); if (f) { ctx.fillStyle=f; ctx.fill(); } if (o) { ctx.strokeStyle=o; ctx.lineWidth=Math.max(1,w*S); ctx.stroke(); } }
+function rect(x0,y0,x1,y1,f,o=C.ink,w=1.2,dash=null){ if(f){ctx.fillStyle=f; ctx.fillRect(X(x0),Y(y0),(x1-x0)*S,(y1-y0)*S);}
+  if(o){ctx.strokeStyle=o; ctx.lineWidth=Math.max(1,w*S); ctx.setLineDash(dash?dash.map(d=>d*S):[]); ctx.strokeRect(X(x0),Y(y0),(x1-x0)*S,(y1-y0)*S); ctx.setLineDash([]);} }
+function oval(cx,cy,rx,ry,f,o=C.ink,w=1.2,dash=null){ ctx.beginPath(); ctx.ellipse(X(cx),Y(cy),rx*S,(ry??rx)*S,0,0,2*Math.PI);
+  if(f){ctx.fillStyle=f; ctx.fill();} if(o){ctx.strokeStyle=o; ctx.lineWidth=Math.max(1,w*S); ctx.setLineDash(dash?dash.map(d=>d*S):[]); ctx.stroke(); ctx.setLineDash([]);} }
+function arrow(x0,y0,x1,y1,col=C.ink,w=2){ line([[x0,y0],[x1,y1]],col,w); const a=Math.atan2(y1-y0,x1-x0), L=9;
+  poly([[x1,y1],[x1-L*Math.cos(a-0.4),y1-L*Math.sin(a-0.4)],[x1-L*Math.cos(a+0.4),y1-L*Math.sin(a+0.4)]], col, null); }
+function mix(c1,c2,t){ t=Math.max(0,Math.min(1,t)); const a=[1,3,5].map(i=>parseInt(c1.substr(i,2),16)), b=[1,3,5].map(i=>parseInt(c2.substr(i,2),16));
+  return "#"+a.map((x,i)=>Math.round(x+(b[i]-x)*t).toString(16).padStart(2,"0")).join(""); }
+function rot(pts,a,cx,cy){ const c=Math.cos(a), s=Math.sin(a); return pts.map(([x,y])=>[cx+(x-cx)*c-(y-cy)*s, cy+(x-cx)*s+(y-cy)*c]); }
+function frameBox(b,title,sub){ line([[b[0],b[1]],[b[2],b[1]]],C.ink,1.6); text(b[0],b[1]-11,title,11.5,"start",{bold:true}); if(sub) text(b[2],b[1]-11,sub,10.5,"end",{fill:C.ink2}); }
+function callout(at,to,lines,anchor="start",width=172){
+  const x0=anchor==="start"?to[0]:to[0]-width, x1=anchor==="start"?to[0]+width:to[0], yl=to[1]+9;
+  const end = Math.abs(at[0]-x0)<Math.abs(at[0]-x1)?[x0,yl]:[x1,yl];
+  oval(at[0],at[1],2.4,2.4,C.ink,null); line([at,end],C.ink,0.8); line([[x0,yl],[x1,yl]],C.ink,0.8);
+  lines.forEach((s,i)=>text(to[0],to[1]+i*15+(i?4:0),s,i?11:12.5,anchor,{bold:!i,mono:!!i,fill:i?C.ink2:C.ink})); }
+const fmin=s=> s>=600?`${(s/60).toFixed(0)} min`:`${(s/60).toFixed(1)} min`;
+
+// ---------------------------------------------------------------- panels of the picture
+function header(s){
+  text(24,26,"SOLAR FLYING WING  ·  LOITER AROUND HOME",15,"start",{bold:true});
+  text(24,50,`${sel.mode} · ${view.P?SHORT[sel.tracker]:"no MPPT"} · ${view.apShort} · Almaty ${V.site_lat.toFixed(1)}°N · wind ${V.wind_speed.toFixed(0)} m/s, gust ${V.gust_v.toFixed(0)} m/s, payload ${V.mass_dm>0?"+":""}${V.mass_dm.toFixed(0)} g, cloud`,11.5,"start",{fill:C.ink2});
+  const [k,note]=formula(s), [cap,fx]=FX[k];
+  text(1000,26,cap,11,"middle",{bold:true,fill:C.ink2});
+  text(1000,62,fx,23,"middle",{serif:true,italic:true});
+  text(1000,96,note,11,"middle",{mono:true,fill:C.ink2});
+  line([[24,112],[1580,112]],C.rule,1);
+}
+function orbit(s,dt){
+  const [x0,y0,x1,y1]=ORB; frameBox(ORB,"LOITER, TOP VIEW",`WP_LOITER_RAD ${V.loiter_rad.toFixed(0)} m · north up`);
+  const cx=(x0+x1)/2, cy=(y0+y1)/2+8, m=150/V.loiter_rad, R=V.loiter_rad*m;
+  for (let rr=20; rr<=100; rr+=20) oval(cx,cy,rr*m,rr*m,null,C.faint,1);
+  oval(cx,cy,R,R,null,C.ink2,1.1,[4,4]); line([[cx-8,cy],[cx+8,cy]],C.ink,1); line([[cx,cy-8],[cx,cy+8]],C.ink,1);
+  text(cx+10,cy+12,"H  home / take-off",10.5,"start",{fill:C.ink2});
+  arrow(x1-22,y0+58,x1-22,y0+32,C.ink,1.4); text(x1-22,y0+68,"N",11,"middle",{bold:true});
+  line([[x0+14,y1-14],[x0+14+20*m,y1-14]],C.ink,2); text(x0+14+10*m,y1-26,"20 m",10,"middle",{fill:C.ink2});
+  const wn=s.wn, we=s.we;
+  for (const st of streaks){ st[0]+=we*m*dt*speed*0.6; st[1]-=wn*m*dt*speed*0.6;
+    if (!(x0<st[0]&&st[0]<x1&&y0+10<st[1]&&st[1]<y1)) { st[0]=x0+5+(((st[0]-x0)%(x1-x0-10))+(x1-x0-10))%(x1-x0-10); st[1]=y0+15+(((st[1]-y0-10)%(y1-y0-25))+(y1-y0-25))%(y1-y0-25); }
+    line([[st[0],st[1]],[st[0]+we*2.2,st[1]-wn*2.2]],C.ghost,1); }
+  text(x0+14,y0+20,"wind",10.5,"start",{fill:C.ink2});
+  const ax=x0+40, ay=y0+52; arrow(ax-we*2.5,ay+wn*2.5,ax+we*2.5,ay-wn*2.5,C.ink,2.2);
+  const frm=((Math.atan2(-we,-wn)*180/Math.PI)+360)%360;
+  text(x0+14,y0+82,`${Math.hypot(wn,we).toFixed(1)} m/s from ${frm.toFixed(0).padStart(3,"0")}°`,11,"start",{mono:true});
+  const rr=Math.min(x1-x0,y1-y0)/2-22, sx=cx+rr*Math.sin(s.sun_az), sy=cy-rr*Math.cos(s.sun_az);
+  oval(sx,sy,8,8,C.paper,C.sun,2); text(sx,sy+18,`sun ${(s.sun_el*180/Math.PI).toFixed(0)}°`,10.5,"middle",{mono:true,fill:C.sun});
+  const P=(n,e)=>[cx+e*m, cy-n*m], a=view.a, g=view.g, j0=Math.max(0,s.i-200);
+  const gp=[]; for (let k=j0;k<=s.i;k+=2) gp.push(P(g.N[k],g.E[k])); if (gp.length>1){ line(gp,C.ghost,1.2,[3,3]); const q=gp[gp.length-1]; oval(q[0],q[1],3,3,C.ghost,null); }
+  const tp=[]; for (let k=j0;k<=s.i;k+=2) tp.push(P(a.N[k],a.E[k])); tp.push(P(s.N,s.E)); line(tp, C.ink, 1.8);
+  const [px,py]=P(s.N,s.E), sp=30*Math.max(Math.abs(Math.cos(s.phi)),0.2);
+  const shape=[[0,-13],[sp/2,3],[sp/2,9],[3,4],[0,7],[-3,4],[-sp/2,9],[-sp/2,3]].map(([x,y])=>[px+x,py+y]);
+  poly(rot(shape,s.psi,px,py), C.paper, C.ink, 1.6);
+  if (view.adaptive && s.mf) oval(px,py,19,19,null,C.adapt,1.4);
+  const evn = view.ev.find(([t0,lab,dur])=>t0<=s.t && s.t<=t0+dur);
+  if (evn) text(cx,y1-18,evn[1].toUpperCase(),12,"middle",{bold:true,fill:C.adapt});
+  text(x0+14,y1-62,`- - ${view.ghShort} (same wind)`,10.5,"start",{fill:C.ghost});
+  text(x0+14,y1-46,`— ${view.apShort}${view.adaptive?"  (ring: MFAC working)":""}`,10.5);
+  text(x1-14,y1-14,`radial error ${s.xtrack>=0?"+":""}${s.xtrack.toFixed(1)} m`,11,"end",{mono:true});
+}
+function wing(s,dt){
+  const [x0,y0,x1,y1]=WING, n=view.P?view.P.n:0;
+  frameBox(WING,"THE AIRCRAFT, CUTAWAY",`DW Hobby E05 Rainbow V2 · 0.81 m · ${(view.s.mass*1000).toFixed(0)} g`);
+  const cx=(x0+x1)/2, k=0.68, top=y0+96, W=(x,z)=>[cx+x*k, top+(139-z)*k];
+  const outline=HALF.map(([x,z])=>W(x,z)).concat(HALF.slice().reverse().map(([x,z])=>W(-x,z)));
+  poly(outline, C.paper, C.ink, 1.8);
+  line([W(-370,-95),W(370,-95)],C.ink2,0.8,[6,3]); { const p=W(-300,-86); text(p[0],p[1],"carbon spar",9.5,"middle",{fill:C.ink2}); }
+  [-1,1].forEach((sg,i)=>{ const hinge=[W(sg*100,-85),W(sg*395,-188)], te=[W(sg*395,-228),W(sg*100,-125)];
+    const d=(s.de + (i===1?s.da:-s.da))*180/Math.PI; line(hinge,C.ink,1);
+    poly(hinge.concat(te), mix(C.paper, d>0?C.adapt:C.ink, Math.min(Math.abs(d)/20,1)*0.6), C.ink, 1); });
+  const lay = n===4 ? [-0.23,-0.14,0.14,0.23] : n===2 ? [-0.20,0.20] : [];
+  const lt = (s.light||0)/1000, panels=[];
+  lay.forEach((ym,i)=>{ const px=ym*1000; let zc=Math.abs(px)<180?0:-45, pw=70, pc=70; if(n===2){pw=240;pc=150;zc=-20;}
+    const a=W(px-pw/2,zc+pc/2), b=W(px+pw/2,zc-pc/2); panels.push({a,b,y:ym});
+    rect(a[0],a[1],b[0],b[1], mix(C.paper,C.sun,0.1+0.55*Math.min(Math.max(lt,0),1.1)), C.ink, 1.3);
+    const f = s.shade ? (s.shade[i]||0) : 0;
+    if (f>0.01) { const w=(b[0]-a[0])*Math.min(f,1), xa = ym>0? a[0] : b[0]-w; rect(xa,a[1],xa+w,b[1], mix(C.ink,C.paper,0.55), null); }
+    const cols=n===4?11:13; for (let c=1;c<cols;c++){ const xx=a[0]+(b[0]-a[0])*c/cols; line([[xx,a[1]],[xx,b[1]]],mix(C.ink,C.paper,0.7),0.6); } });
+  const pa=W(-62,112), pb=W(62,-150); rect(pa[0],pa[1],pb[0],pb[1],C.paper,C.ink,1.8); text(pa[0],pa[1]-8,"pod, 3D print",9,"end",{fill:C.ink2});
+  const part=(a0,z0,a1,z1,lab)=>{ const a=W(a0,z0), b=W(a1,z1); rect(a[0],a[1],b[0],b[1],C.paper,C.ink,1); if(lab) text((a[0]+b[0])/2,(a[1]+b[1])/2,lab,9,"middle",{mono:true}); return [(a[0]+b[0])/2,(a[1]+b[1])/2]; };
+  const ba=W(-17,100), bb=W(17,-6); rect(ba[0],ba[1],bb[0],bb[1],C.paper,C.ink,1);
+  const topy=bb[1]-(bb[1]-ba[1])*Math.min(Math.max(s.soc,0),1); rect(ba[0]+1,topy,bb[0]-1,bb[1]-1,mix(C.paper,C.ink,0.25),null);
+  text((ba[0]+bb[0])/2, ba[1]+12, "3S", 9.5, "middle", {bold:true}); const pBat=[(ba[0]+bb[0])/2,(ba[1]+bb[1])/2];
+  const pFc=part(-48,-12,48,-70,"PIXHAWK"), pM=part(22,96,56,40,""); part(-56,96,-22,66,"PM"); part(-56,58,-24,34,"RX"); const pEsc=part(-20,-82,20,-108,"ESC");
+  const gp=W(0,-128); oval(gp[0],gp[1],17,17,C.paper,C.ink,1.3); text(gp[0],gp[1],"GPS",8.5,"middle",{mono:true});
+  const mp=W(0,-62); rect(mp[0]-9,mp[1]-2,mp[0]+9,mp[1]+16,C.ink,null); const pMot=[mp[0],mp[1]+7], pry=mp[1]+22;
+  oval(mp[0],pry,42,4,null,C.ghost,0.8,[2,3]);
+  propA += dt*speed*Math.min(s.rpm,2000)/60*2*Math.PI*0.5; const L=40*Math.abs(Math.cos(propA)); line([[mp[0]-L,pry],[mp[0]+L,pry]],C.ink,3);
+  flowPh = (flowPh + dt*60) % 1200;
+  if (n) { panels.forEach(p=>{ const sx=(p.a[0]+p.b[0])/2, off=p.y<0?6:0, yy=p.a[1]-(p.y<0?10:6);
+      line([[sx,p.a[1]],[sx,yy],[pM[0]+off,yy],[pM[0]+off,pM[1]-18]], mix(C.sun,C.paper,0.55), 1); });
+    const r=Math.min(s.Psel/Math.max(view.P.stc,0.1),1);
+    line([pM,[pM[0],pM[1]+26],[pBat[0]+14,pM[1]+26]], C.sun, 1+3*r, [6,6], -flowPh*r*2*S); }
+  line([[pBat[0],bb[1]],pFc,pEsc,pMot], C.ink, 2.6, [6,6], flowPh*Math.min(s.p_load/30,3)*S);
+  const lx=x0+6, rx=x1-6, vop=s.Vsel||0;
+  if (n) { callout(W(n===4?-230:-150, n===4?-45:-20),[lx,y0+30],["Solar panels", `${n} x ${n===4?"70x70 0.55 W":"C60 13-cell group"}`, `${(s.light||0).toFixed(0)} W/m²  shade ${(100*Math.max(...(s.shade||[0]))).toFixed(0)} %`]);
+    callout(pM,[rx,y0+24],["4 A buck MPPT", `V_pv ${vop.toFixed(2)} V  d = ${(vop>1?s.v_bat/vop:0).toFixed(2)}`, `I_chg ${(s.Psel*V.mppt_eff/s.v_bat).toFixed(3)} A`],"end"); }
+  callout(pBat,[rx,y0+76],["LiPo 3S 2200 mAh", `${s.v_bat.toFixed(2)} V  SoC ${(100*s.soc).toFixed(1)} %`, `I ${(s.p_load/s.v_bat).toFixed(2)} A out`],"end");
+  callout(pFc,[lx,y1-40],["Pixhawk 2.4.8 · ArduPlane", `LOITER · L1 ${s.l1?"capture":"circle"}`, view.apShort]);
+  callout(pMot,[cx+40,y1-40],["MM1404 2900KV · 5030", `${s.rpm.toFixed(0)} rpm  ${s.i_motor.toFixed(1)} A`, `thr ${(100*s.thr).toFixed(0)} %  ${s.p_motor.toFixed(1)} W`]);
+  callout(W(300,-200),[rx,y1-40],["Elevons", `L ${((s.de-s.da)*180/Math.PI).toFixed(1)}°  R ${((s.de+s.da)*180/Math.PI).toFixed(1)}°`],"end",110);
+}
+function pv(s){
+  const [x0,y0,x1,y1]=PVB; frameBox(PVB,"PANEL CURVE P(V)", view.P?SHORT[sel.tracker]:"");
+  if (!view.P) { text((x0+x1)/2,(y0+y1)/2,"no panels in this case",12,"middle",{fill:C.ink2}); return; }
+  const vx=v=>x0+30+(x1-x0-40)*v/view.vmax, py=p=>y1-24-(y1-y0-48)*p/view.pmax;
+  const [Vc,Pc,lo]=s.curve;
+  rect(x0+30,y0+16,vx(lo),y1-24,C.faint,null); text(x0+36,y1-44,`< ${lo.toFixed(1)} V: buck\ncannot charge 3S`,9,"start",{fill:C.ink2});
+  line([[x0+30,y1-24],[x1-8,y1-24]],C.ink,1); line([[x0+30,y1-24],[x0+30,y0+16]],C.ink,1);
+  text(x1-8,y1-10,"V",10.5,"end",{fill:C.ink2}); text(x0+34,y0+22,"P, W",10.5,"start",{fill:C.ink2});
+  for (let v=0; v<=view.vmax; v+=5) text(vx(v),y1-12,String(v),9,"middle",{mono:true,fill:C.ink2});
+  line(Vc.map((v,i)=>[vx(v),py(Pc[i])]), C.ink, 1.8);
+  const pat=v=>{ if (v>=Vc[0]) return 0; for (let k=1;k<Vc.length;k++) if (Vc[k]<=v){ const f=(v-Vc[k])/Math.max(Vc[k-1]-Vc[k],1e-9); return Pc[k]+(Pc[k-1]-Pc[k])*f; } return 0; };
+  let kb=-1; for (let k=0;k<Vc.length;k++) if (Vc[k]>=lo && (kb<0||Pc[k]>Pc[kb])) kb=k;
+  if (kb>=0) line([[vx(Vc[kb]),py(Pc[kb])],[vx(Vc[kb]),y1-24]],C.sun,1,[2,2]);
+  const [pop,searching]=s.pop;
+  if (searching) pop.forEach(v=>{ const bx=vx(v), by=py(pat(v))-6; poly([[bx-6,by],[bx-12,by-4],[bx-12,by+4]],C.paper,C.ink,1.1); oval(bx,by,7,4,C.paper,C.ink,1.3); });
+  const qx=vx(s.Vpo), qy=py(pat(s.Vpo)); rect(qx-4,qy-4,qx+4,qy+4,null,C.ghost,1.6);
+  const bx=vx(s.Vsel), by=py(pat(s.Vsel)); oval(bx,by,4,4,C.sun,C.ink,1);
+  let np=0; for (let k=1;k<Pc.length-1;k++) if (Pc[k]>=Pc[k-1] && Pc[k]>Pc[k+1] && Pc[k]>0.02*Math.max(...Pc)) np++;
+  text(x0+36,y0+40,`P = ${s.Psel.toFixed(2)} of ${s.p_avail.toFixed(2)} W\n${np} peak${np!==1?"s":""} on the curve`,10.5,"start",{mono:true});
+  const swarm = /HBWO|BWO|PSO/.test(sel.tracker);
+  text(x1-8,y0+22, swarm?(searching?`${SHORT[sel.tracker]}: searching`:`${SHORT[sel.tracker]}: holding`):"P&O", 10.5,"end",{bold:true,fill:searching&&swarm?C.sun:C.ink});
+  text(x0+30,y1+8,"○ belugas (HBWO population)   ● operating point   □ P&O",9.5,"start",{fill:C.ink2});
+}
+function mfac(s){
+  const [x0,y0,x1,y1]=MFB; frameBox(MFB,"ADAPTATION (MFAC)","PID + σ·u_MFAC");
+  const rows=[["u_mf_roll","roll  δa",45*0.35],["u_mf_pitch","pitch δe",45*0.35],["u_mf_t1","TECS1 thr",0.175],["u_mf_t2","TECS2 θc",0.0875]];
+  const mid=(x0+x1)/2+30, hw=(x1-mid)-10;
+  rows.forEach(([k,lab,lim],i)=>{ const y=y0+22+i*24; text(x0+4,y,lab,10.5,"start",{mono:true});
+    rect(mid-hw,y-6,mid+hw,y+6,C.faint,null); line([[mid,y-9],[mid,y+9]],C.ink2,1);
+    const w=hw*Math.max(-1,Math.min(1,s[k]/lim)); rect(mid+Math.min(0,w),y-6,mid+Math.max(0,w),y+6,C.adapt,null); });
+  if (!view.adaptive) text(mid,y0+60,"off: ArduPilot PID only",12,"middle",{bold:true,fill:C.ink2});
+  text(x0+4,y1-8, view.adaptive?`φ̂₃ roll ${s.phi3_roll.toFixed(2)}   φ̂₃ TECS1 ${s.phi3_t1.toFixed(2)}   mass ${(1000*s.mass).toFixed(0)} g`:`mass ${(1000*s.mass).toFixed(0)} g`,10,"start",{mono:true,fill:C.ink2});
+}
+function gauge(cx,cy,r,vmin,vmax,major,title,unit,val,big,sub,marks=[],col=C.ink,cmd=null,fmt=v=>String(v)){
+  const ang=v=>(150+240*(Math.min(Math.max(v,vmin),vmax)-vmin)/(vmax-vmin))*Math.PI/180;
+  oval(cx,cy,r+6,r+6,C.paper,C.ink,2.4);
+  ctx.beginPath(); ctx.arc(X(cx),Y(cy),(r-3)*S,ang(vmin),ang(vmax)); ctx.strokeStyle=C.faint; ctx.lineWidth=4*S; ctx.stroke();
+  ctx.beginPath(); ctx.arc(X(cx),Y(cy),(r-3)*S,ang(vmin),ang(val)); ctx.strokeStyle=col; ctx.lineWidth=4*S; ctx.stroke();
+  for (let i=0;i<=Math.round((vmax-vmin)/major);i++){ const v=vmin+i*major, a=ang(v);
+    line([[cx+(r-11)*Math.cos(a),cy+(r-11)*Math.sin(a)],[cx+(r-1)*Math.cos(a),cy+(r-1)*Math.sin(a)]],C.ink,1.5);
+    text(cx+(r-21)*Math.cos(a),cy+(r-21)*Math.sin(a),fmt(v),9.5,"middle",{mono:true}); }
+  marks.forEach(([v,lab,c])=>{ const a=ang(v); line([[cx+(r+1)*Math.cos(a),cy+(r+1)*Math.sin(a)],[cx+(r+12)*Math.cos(a),cy+(r+12)*Math.sin(a)]],c,2.2);
+    if (lab){ const lx=cx+(r+20)*Math.cos(a), ly=cy+(r+20)*Math.sin(a); text(lx,ly,lab,9,lx<cx-4?"end":lx>cx+4?"start":"middle",{mono:true,fill:c}); } });
+  text(cx,cy-r-18,title,10,"middle",{bold:true,fill:C.ink2}); text(cx,cy+20,unit,9,"middle",{fill:C.ink2});
+  if (cmd!==null){ const a=ang(cmd); line([[cx+0.3*r*Math.cos(a),cy+0.3*r*Math.sin(a)],[cx+(r-4)*Math.cos(a),cy+(r-4)*Math.sin(a)]],C.adapt,1.4,[3,2]); }
+  const a=ang(val); poly(rot([[cx-10,cy-2.6],[cx+r-10,cy],[cx-10,cy+2.6]],a,cx,cy), col, null);
+  oval(cx,cy,5,5,C.ink,null);
+  text(cx,cy+r+18,big,15,"middle",{mono:true,bold:true}); text(cx,cy+r+33,sub,9.5,"middle",{mono:true,fill:C.ink2});
+}
+function gauges(s){
+  line([[24,578],[990,578]],C.ink,1.6); text(24,567,"INSTRUMENTS",11.5,"start",{bold:true}); text(990,567,"red dashed needle = command",10,"end",{fill:C.ink2});
+  const r=50, d=180/Math.PI;
+  gauge(100,GY,r,0,20,4,"AIRSPEED","m/s",s.V,s.V.toFixed(1),`stall ${view.vstall.toFixed(1)}`,[[view.vstall,"",C.adapt],[V.v_cruise,"",C.ink2]]);
+  gauge(285,GY,r,-15,45,15,"BANK","deg",s.phi*d,`${s.phi*d>=0?"+":""}${(s.phi*d).toFixed(0)}°`,`cmd ${(s.phi_c*d).toFixed(0)}°`,[],C.ink,s.phi_c*d);
+  gauge(470,GY,r,0,100,20,"THROTTLE","%",100*s.thr,`${(100*s.thr).toFixed(0)} %`,`${s.p_load.toFixed(0)} W load`,[[100*D.throttle_esc,"ESC 10 A",C.adapt]]);
+  const pst=view.P?Math.max(view.P.stc,0.5):2.2, top=pst<=2.5?2.5:Math.ceil(pst/5)*5;
+  gauge(655,GY,r,0,top,top/5,"SOLAR IN","W",s.Psel, view.P?`${s.Psel.toFixed(2)} W`:"—", view.P?`avail ${s.p_avail.toFixed(2)} W`:"no panels",[[pst,"STC",C.sun]],C.sun,null,v=>top<5?v.toFixed(1):v.toFixed(0));
+  gauge(840,GY,r,0,100,20,"BATTERY","% SoC",100*s.soc,`${(100*s.soc).toFixed(1)} %`,`${s.v_bat.toFixed(2)} V`,[[V.reserve,"RTL",C.adapt]]);
+}
+function endurance(){
+  const [x0,y0,x1]=ENB, h=V.t_start; frameBox(ENB,"HOW LONG IT STAYS UP",`take-off ${String(Math.floor(h)).padStart(2,"0")}:${String(Math.round((h%1)*60)).padStart(2,"0")}, day ${V.day_of_year} · reserve ${V.reserve.toFixed(0)} %`);
+  const tmax=Math.max(...view.rows.map(r=>r[1])), bx0=x0+230, bx1=x1-90;
+  view.rows.forEach(([lab,ts,sub,hi],i)=>{ const y=y0+28+i*36;
+    text(x0,y-6,lab,11.5,"start",{bold:hi,fill:hi?C.ink:C.ink2}); text(x0,y+9,sub,9.5,"start",{mono:true,fill:C.ink2});
+    rect(bx0,y-7,bx0+(bx1-bx0)*ts/tmax,y+7,hi?C.ink:mix(C.paper,C.ink,0.35),null);
+    text(x1,y,fmin(ts),hi?20:15,"end",{mono:true,bold:hi}); });
+}
+function chart(s){
+  const [x0,y0,x1,y1]=CH, a=view.a, g=view.g, T=view.T, cx=t=>x0+(x1-x0)*t/T;
+  line([[x0,y0-14],[x1,y0-14]],C.ink,1.6); text(x0-46,y0-26,"DETAILED WINDOW",11.5,"start",{bold:true});
+  const l0=y0, l1=y0+32, hm=view.hmax, yy=e=>(l0+l1)/2-(l1-l0)/2*e/hm;
+  line([[x0,yy(0)],[x1,yy(0)]],C.rule,1);
+  const st=2, pg=[], pa=[]; for (let i=0;i<a.t.length;i+=st){ pg.push([cx(g.t[i]),yy(g.h[i]-V.alt_rel)]); pa.push([cx(a.t[i]),yy(a.h[i]-V.alt_rel)]); }
+  line(pg,C.ghost,1); line(pa,view.adaptive?C.adapt:C.ink,1.4);
+  text(x0-6,l0+4,`+${hm.toFixed(0)}`,9,"end",{mono:true,fill:C.ink2}); text(x0-6,l1-4,`−${hm.toFixed(0)}`,9,"end",{mono:true,fill:C.ink2});
+  text(x0+4,l0+2,`altitude error, m   ${view.apShort} (colour) vs ${view.ghShort} (grey)`,9.5,"start",{fill:C.ink2});
+  const m0=y0+42, m1=y1;
+  if (view.P){ const ys=p=>m1-(m1-m0)*p/view.pa; line([[x0,m1],[x1,m1]],C.rule,1);
+    const av=[],po=[],se=[]; for (let i=0;i<a.t.length;i+=st){ av.push([cx(a.t[i]),ys(a.p_avail[i])]); po.push([cx(a.t[i]),ys(a["P_P&O"][i])]); se.push([cx(a.t[i]),ys(a["P_"+sel.tracker][i])]); }
+    line(av,C.ink2,1,[2,2]); line(po,C.ghost,1); line(se,C.sun,1.4);
+    text(x0+4,m0+2,`solar W:  available (dotted) · ${SHORT[sel.tracker]} (ochre) · P&O (grey)`,9.5,"start",{fill:C.ink2});
+    text(x0-6,m0+4,view.pa.toFixed(1),9,"end",{mono:true,fill:C.ink2}); }
+  else text(x0+4,m0+10,"no panels in this case",10,"start",{fill:C.ink2});
+  view.ev.forEach(([t0,lab])=>{ if (t0>0&&t0<T){ line([[cx(t0),y0-6],[cx(t0),y1]],C.adapt,1,[2,3]); text(cx(t0)+3,y0-4,lab,9,"start",{fill:C.adapt}); } });
+  for (let tt=0; tt<=T; tt+=30) text(cx(tt),y1+9,String(tt),9,"middle",{mono:true,fill:C.ink2});
+  text(x1+4,y1+9,"s",9,"start",{fill:C.ink2});
+  line([[cx(s.t),y0-8],[cx(s.t),y1+2]],C.ink,1.6);
+}
+
+// ---------------------------------------------------------------- loop
+function resize(){ dpr=window.devicePixelRatio||1; const w=window.innerWidth, h=window.innerHeight-38;
+  cv.width=w*dpr; cv.height=h*dpr; cv.style.width=w+"px"; cv.style.height=h+"px";
+  ctx.setTransform(dpr,0,0,dpr,0,0); S=Math.min(w/1600,h/900); OX=(w-1600*S)/2; OY=(h-900*S)/2; }
+window.addEventListener("resize", resize);
+function frame(now){
+  const dt = last===null?0:Math.min(0.1,(now-last)/1000); last=now;
+  if (playing){ t+=dt*speed; if (t>=view.T) t=0; }
+  const s=sample(t);
+  ctx.fillStyle=C.paper; ctx.fillRect(0,0,cv.width,cv.height);
+  header(s); orbit(s, playing?dt:0); wing(s, playing?dt:0); pv(s); mfac(s); gauges(s); endurance(); chart(s);
+  text(800,893,"Model: MR1 (HBWO MPPT, Kothapalli & Sundar Rajan 2025) + MR2 (ArduPilot + MFAC, Baldi et al.) on the purchase-list aircraft · ArduPlane 4.6 L1 / TECS / rate loops · estimates marked in the app's Parameters",9.5,"middle",{fill:C.ink2});
+  document.getElementById("scrub").value=t; document.getElementById("tlab").textContent=`t = ${t.toFixed(1)} s  ${speed}×`;
+  requestAnimationFrame(frame);
+}
+resize(); build(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
