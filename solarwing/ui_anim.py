@@ -342,25 +342,30 @@ class AnimPage:
             if label:
                 self.text((a_[0] + b_[0]) / 2, (a_[1] + b_[1]) / 2, label, 9, "middle", mono=True)
             return ((a_[0] + b_[0]) / 2, (a_[1] + b_[1]) / 2)
-        self.p_bat = part(-17, 100, 17, -6, "")
+        # layout inside the pod, nose up: GPS ahead, battery on the CG, motor on the rear firewall (pusher)
+        self.p_bat = part(-17, 62, 17, -40, "")
         self.bat_fill = self.rect(0, 0, 0, 0, fill=mix(PAPER, INK, 0.25), outline="")
-        a_, b_ = W(-17, 100), W(17, -6)
+        a_, b_ = W(-17, 62), W(17, -40)
         self.bat_box = (a_, b_)
         self.text((a_[0] + b_[0]) / 2, a_[1] + 12, "3S", 9.5, "middle", bold=True)
-        self.p_fc = part(-48, -12, 48, -70, "PIXHAWK")
-        self.p_mppt = part(22, 96, 56, 40, "")
-        self.p_pm = part(-56, 96, -22, 66, "PM")
-        self.p_rx = part(-56, 58, -24, 34, "RX")
-        self.p_esc = part(-20, -82, 20, -108, "ESC")
-        gx, gy = W(0, -128)
+        self.p_fc = part(-48, -50, 48, -98, "PIXHAWK")
+        self.p_mppt = part(22, 62, 56, 12, "")
+        self.p_pm = part(-56, 62, -24, 38, "PM")
+        self.p_rx = part(-56, 30, -24, 6, "RX")
+        self.p_esc = part(-22, -104, 22, -124, "ESC")
+        gx, gy = W(0, 88)
         self.oval(gx, gy, 17, fill=PAPER, outline=INK, width=1.3)
         self.text(gx, gy, "GPS", 8.5, "middle", mono=True)
         self.p_gps = (gx, gy)
-        # motor + prop in the notch
-        mx, my = W(0, -62)
-        self.rect(mx - 9, my - 2, mx + 9, my + 16, fill=INK, outline="")
-        self.p_mot = (mx, my + 7)
-        self.prop_y = my + 22
+        # motor on the rear firewall, prop behind the pod between the elevons
+        fa, fb = W(-24, -146), W(24, -150)
+        self.rect(fa[0], fa[1], fb[0], fb[1], fill=INK2, outline="")
+        ma, mb = W(-12, -129), W(12, -146)
+        self.rect(ma[0], ma[1], mb[0], mb[1], fill=INK, outline="")
+        mx, my = W(0, -150)
+        self.line([(mx, my), (mx, my + 9)], INK, 2)
+        self.p_mot = ((ma[0] + mb[0]) / 2, (ma[1] + mb[1]) / 2)
+        self.prop_y = my + 9
         self.prop = self.line([(mx - 40, self.prop_y), (mx + 40, self.prop_y)], INK, 3)
         self.prop_disk = self.oval(mx, self.prop_y, 42, 4, outline=GHOST, width=0.8, dash=(2, 3))
         # energy wires
@@ -378,8 +383,9 @@ class AnimPage:
                                    SUN, 2.6, dash=(6, 6))
         else:
             self.w_sun = None
-        self.w_mot = self.line([(self.p_bat[0], self.bat_box[1][1]), self.p_fc, (self.p_esc[0], self.p_esc[1]),
-                                self.p_mot], INK, 2.6, dash=(6, 6))
+        # power: battery -> ESC -> motor, along the side of the pod (the Pixhawk is not on the power path)
+        self.w_mot = self.line([W(10, -40), W(10, -44), W(54, -44), W(54, -114), W(22, -114)], INK, 2.6, dash=(6, 6))
+        self.line([W(0, -124), W(0, -129)], INK, 2.6)
         self.flow_ph = 0.0
         # callouts (left and right of the wing)
         lx, rx = x0 + 6, x1 - 6
@@ -388,7 +394,7 @@ class AnimPage:
         self.co_mppt = self.callout(self.p_mppt, (rx, y0 + 24), ["4 A buck MPPT", "", ""], "end") if n else []
         self.co_bat = self.callout(self.p_bat, (rx, y0 + 76), ["LiPo 3S 2200 mAh", "", ""], "end")
         self.co_fc = self.callout(self.p_fc, (lx, y1 - 40), ["Pixhawk 2.4.8 · ArduPlane", "", ""])
-        self.co_mot = self.callout(self.p_mot, (cx + 40, y1 - 40), ["MM1404 2900KV · 5030", "", ""])
+        self.co_mot = self.callout(self.p_mot, (cx - 60, y1 - 40), ["MM1404 2900KV · 5030", "", ""])
         self.co_elv = self.callout(W(300, -200), (rx, y1 - 40), ["Elevons", ""], "end", 110)
 
     # ---------------------------------------------------------------- P-V curve and belugas

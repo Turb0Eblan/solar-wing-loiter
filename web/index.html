@@ -229,12 +229,14 @@ function wing(s,dt){
     const cols=n===4?11:13; for (let c=1;c<cols;c++){ const xx=a[0]+(b[0]-a[0])*c/cols; line([[xx,a[1]],[xx,b[1]]],mix(C.ink,C.paper,0.7),0.6); } });
   const pa=W(-62,112), pb=W(62,-150); rect(pa[0],pa[1],pb[0],pb[1],C.paper,C.ink,1.8); text(pa[0],pa[1]-8,"pod, 3D print",9,"end",{fill:C.ink2});
   const part=(a0,z0,a1,z1,lab)=>{ const a=W(a0,z0), b=W(a1,z1); rect(a[0],a[1],b[0],b[1],C.paper,C.ink,1); if(lab) text((a[0]+b[0])/2,(a[1]+b[1])/2,lab,9,"middle",{mono:true}); return [(a[0]+b[0])/2,(a[1]+b[1])/2]; };
-  const ba=W(-17,100), bb=W(17,-6); rect(ba[0],ba[1],bb[0],bb[1],C.paper,C.ink,1);
+  const ba=W(-17,62), bb=W(17,-40); rect(ba[0],ba[1],bb[0],bb[1],C.paper,C.ink,1);
   const topy=bb[1]-(bb[1]-ba[1])*Math.min(Math.max(s.soc,0),1); rect(ba[0]+1,topy,bb[0]-1,bb[1]-1,mix(C.paper,C.ink,0.25),null);
   text((ba[0]+bb[0])/2, ba[1]+12, "3S", 9.5, "middle", {bold:true}); const pBat=[(ba[0]+bb[0])/2,(ba[1]+bb[1])/2];
-  const pFc=part(-48,-12,48,-70,"PIXHAWK"), pM=part(22,96,56,40,""); part(-56,96,-22,66,"PM"); part(-56,58,-24,34,"RX"); const pEsc=part(-20,-82,20,-108,"ESC");
-  const gp=W(0,-128); oval(gp[0],gp[1],17,17,C.paper,C.ink,1.3); text(gp[0],gp[1],"GPS",8.5,"middle",{mono:true});
-  const mp=W(0,-62); rect(mp[0]-9,mp[1]-2,mp[0]+9,mp[1]+16,C.ink,null); const pMot=[mp[0],mp[1]+7], pry=mp[1]+22;
+  const pFc=part(-48,-50,48,-98,"PIXHAWK"), pM=part(22,62,56,12,""); part(-56,62,-24,38,"PM"); part(-56,30,-24,6,"RX"); const pEsc=part(-22,-104,22,-124,"ESC");
+  const gp=W(0,88); oval(gp[0],gp[1],17,17,C.paper,C.ink,1.3); text(gp[0],gp[1],"GPS",8.5,"middle",{mono:true});
+  { const fa=W(-24,-146), fb=W(24,-150); rect(fa[0],fa[1],fb[0],fb[1],C.ink2,null); }
+  const ma=W(-12,-129), mb=W(12,-146); rect(ma[0],ma[1],mb[0],mb[1],C.ink,null);
+  const mp=W(0,-150); line([mp,[mp[0],mp[1]+9]],C.ink,2); const pMot=[(ma[0]+mb[0])/2,(ma[1]+mb[1])/2], pry=mp[1]+9;
   oval(mp[0],pry,42,4,null,C.ghost,0.8,[2,3]);
   propA += dt*speed*Math.min(s.rpm,2000)/60*2*Math.PI*0.5; const L=40*Math.abs(Math.cos(propA)); line([[mp[0]-L,pry],[mp[0]+L,pry]],C.ink,3);
   flowPh = (flowPh + dt*60) % 1200;
@@ -242,13 +244,13 @@ function wing(s,dt){
       line([[sx,p.a[1]],[sx,yy],[pM[0]+off,yy],[pM[0]+off,pM[1]-18]], mix(C.sun,C.paper,0.55), 1); });
     const r=Math.min(s.Psel/Math.max(view.P.stc,0.1),1);
     line([pM,[pM[0],pM[1]+26],[pBat[0]+14,pM[1]+26]], C.sun, 1+3*r, [6,6], -flowPh*r*2*S); }
-  line([[pBat[0],bb[1]],pFc,pEsc,pMot], C.ink, 2.6, [6,6], flowPh*Math.min(s.p_load/30,3)*S);
+  line([W(10,-40),W(10,-44),W(54,-44),W(54,-114),W(22,-114)], C.ink, 2.6, [6,6], flowPh*Math.min(s.p_load/30,3)*S); line([W(0,-124),W(0,-129)],C.ink,2.6);
   const lx=x0+6, rx=x1-6, vop=s.Vsel||0;
   if (n) { callout(W(n===4?-230:-150, n===4?-45:-20),[lx,y0+30],["Solar panels", `${n} x ${n===4?"70x70 0.55 W":"C60 13-cell group"}`, `${(s.light||0).toFixed(0)} W/m²  shade ${(100*Math.max(...(s.shade||[0]))).toFixed(0)} %`]);
     callout(pM,[rx,y0+24],["4 A buck MPPT", `V_pv ${vop.toFixed(2)} V  d = ${(vop>1?s.v_bat/vop:0).toFixed(2)}`, `I_chg ${(s.Psel*V.mppt_eff/s.v_bat).toFixed(3)} A`],"end"); }
   callout(pBat,[rx,y0+76],["LiPo 3S 2200 mAh", `${s.v_bat.toFixed(2)} V  SoC ${(100*s.soc).toFixed(1)} %`, `I ${(s.p_load/s.v_bat).toFixed(2)} A out`],"end");
   callout(pFc,[lx,y1-40],["Pixhawk 2.4.8 · ArduPlane", `LOITER · L1 ${s.l1?"capture":"circle"}`, view.apShort]);
-  callout(pMot,[cx+40,y1-40],["MM1404 2900KV · 5030", `${s.rpm.toFixed(0)} rpm  ${s.i_motor.toFixed(1)} A`, `thr ${(100*s.thr).toFixed(0)} %  ${s.p_motor.toFixed(1)} W`]);
+  callout(pMot,[cx-60,y1-40],["MM1404 2900KV · 5030", `${s.rpm.toFixed(0)} rpm  ${s.i_motor.toFixed(1)} A`, `thr ${(100*s.thr).toFixed(0)} %  ${s.p_motor.toFixed(1)} W`]);
   callout(W(300,-200),[rx,y1-40],["Elevons", `L ${((s.de-s.da)*180/Math.PI).toFixed(1)}°  R ${((s.de+s.da)*180/Math.PI).toFixed(1)}°`],"end",110);
 }
 function pv(s){
