@@ -20,9 +20,10 @@ from .params import (Params, PARTS, CHARGER, PANEL_PRESETS, TRACKERS, AUTOPILOTS
 from . import sim  # noqa: E402
 from .view import make_view, SHORT  # noqa: E402
 from .ui_anim import AnimPage  # noqa: E402
+from .ui_stab import StabPage  # noqa: E402
 
 STATE_FILE = os.path.join(os.path.expanduser("~"), ".solar_wing_state.json")
-PAGES = ("Animation", "Results", "Parameters", "Compare", "Report")
+PAGES = ("Animation", "Stabilisation", "Results", "Parameters", "Compare", "Report")
 C60 = sim.C60
 
 
@@ -52,6 +53,7 @@ class App:
         self.params = Params()
         self.sel = dict(panel=self.params.get("panel_set"), mode=SOLAR_MODES[0], tracker=TRACKERS[0], ap=1)
         self.res = None
+        self.stab_res = None
         self.busy = False
         self._load_state()
 
@@ -95,6 +97,7 @@ class App:
         self.body.pack(fill="both", expand=True)
         self.pages = {
             "Animation": AnimPage(self.body, self),
+            "Stabilisation": StabPage(self.body, self),
             "Results": ResultsPage(self.body, self),
             "Parameters": ParamPage(self.body, self),
             "Compare": ComparePage(self.body, self),
@@ -677,7 +680,26 @@ class ReportPage:
         for c in res["cases"]:
             L.append(f"  {c['label']:<28} {SHORT.get(c['tracker'], c['tracker']):<5} {c['autopilot']:<22} "
                      f"{c['t_end'] / 60:6.1f} min   solar {c['e_sun']:.2f} Wh   load {c['p_load']:.1f} W")
-        L.append("\n7. Inputs")
+        sr = self.app.stab_res
+        L.append("\n7. Pitch stabilisation: fuzzy pilot of the bachelor coursework (СРС1 ИСУТП)")
+        if sr is None:
+            L.append("  open the Stabilisation page to run it")
+        else:
+            from . import stab
+            for c, au in sr["audit"].items():
+                L.append(f"  {c:<32} {au['n_rules']} rules, {au['unique']} unique, "
+                         f"{au['total'] - len(au['missing'])} of {au['total']} input combinations covered")
+            L.append("  spot checks: inputs [α, γ, vz, disturbance] -> [Δθ, rate]")
+            for name, d in sr["tests"].items():
+                rep = f"report {d['report'][0]:+.2f} {d['report'][1]:+.2f}  " if d["report"] else ""
+                L.append(f"    {name:<46} {str(d['x']):<18} {rep}as submitted {d['original'][0]:+.2f} "
+                         f"{d['original'][1]:+.2f}  corrected {d['corrected'][0]:+.2f} {d['corrected'][1]:+.2f}")
+            L.append("  flights (RMS γ, share of time |γ| < 3°, max α, min V, Δh, time above the stall angle)")
+            for (si, c), (_a, sm) in sr["runs"].items():
+                L.append(f"    {stab.SCENARIOS[si][0][:38]:<38} {stab.SHORT_C[c]:<20} {sm['rms_gam']:5.1f}° "
+                         f"{100 * sm['band']:4.0f} %  {sm['max_alpha']:5.1f}°  {sm['min_V']:5.1f} m/s  "
+                         f"{sm['dh']:+6.1f} m  {sm['stall']:4.1f} s")
+        L.append("\n8. Inputs")
         for g, items in self.app.params.groups.items():
             L.append(f"  [{g}]")
             for p in items:

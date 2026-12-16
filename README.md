@@ -34,6 +34,7 @@ python tools/export_web.py my_params.json
 | Page | What it shows |
 |---|---|
 | Animation | Shows the loiter from above (with the other autopilot as a ghost), the wing cutaway with energy flow, the panel P(V) curve with the HBWO population ("belugas"), the MFAC terms, five gauges, flight time, and a timeline of the detailed window. |
+| Stabilisation | The fuzzy pilot of my bachelor coursework (СРС1 ИСУТП, `PlaneFuzzy.fis`) flies the wing in the vertical plane. The page shows a side view with γ, α and θ, the live Mamdani chain (fuzzification of the four inputs, the rules that fire, aggregation and the centroid) and instruments. It compares the file as submitted, a corrected version and ArduPilot FBWA hands-off over five scenarios. A review of the coursework is in [docs/fuzzy_pilot_review.md](docs/fuzzy_pilot_review.md). |
 | Results | Shows battery state over the whole flight, flight time for every case, the loiter track, altitude and airspeed (PID vs MFAC), and harvested power per tracker. The "Flight time vs take-off hour" button runs a sweep. |
 | Parameters | Lists every input with its unit and source. Estimates are marked. You can save and load parameters as JSON. Also shows the mass budget from the purchase list. |
 | Compare | Compares all cases (★ best, red worst), the autopilot cost terms next to the MR2 reference numbers, and the MPPT tracking efficiency. |
@@ -103,6 +104,19 @@ What the numbers say:
 
 These results come from a simulation. The airframe polar, propeller, panel and battery values that are estimated rather than measured are marked as such on the Parameters page. They should be checked against flight logs.
 
+## Fuzzy pilot (bachelor coursework)
+
+The Mamdani system has 4 inputs: angle of attack, path angle to the horizon, vertical speed, and disturbance in points. It has 2 outputs: pitch correction and rate. `solarwing/fuzzy.py` reads the original MATLAB `.fis` and reproduces the report's test 2 exactly (6.92 / 1.98).
+
+The review lists ten errors in the `.fis` and ten in the text. The main ones:
+* The vertical-speed terms leave 3–5 m/s uncovered.
+* Only 188 of the 375 input combinations have a rule.
+* Rules pull the nose up at a high angle of attack while sinking (+6.9° at α 22°).
+
+`data/PlaneFuzzy_corrected.fis` fixes these and opens in MATLAB.
+
+In flight on the Rainbow model, both versions hold the path (RMS γ 3–6°), while FBWA hands-off with a fixed throttle stalls in turbulence. The corrected version drifts less in altitude: 4–10 m against 7–17 m.
+
 ## Repository
 
 ```
@@ -116,6 +130,9 @@ solarwing/wind.py          wind, Dryden turbulence, gust
 solarwing/autopilot.py     L1 loiter, TECS, rate loops, MFAC hook
 solarwing/mfac.py          MFAC (MR2)
 solarwing/sim.py           flight simulation, endurance, all cases
+solarwing/fuzzy.py         Mamdani inference that reads MATLAB .fis files
+solarwing/stab.py          fuzzy pilot: corrected rule base, vertical-plane flights
+data/PlaneFuzzy_*.fis      the coursework file as submitted and the corrected one
 solarwing/ui_*.py, view.py the Tk interface
 tools/tune_mfac.py         grid tuning of MFAC ρ, λ
 tools/export_web.py        builds web/index.html

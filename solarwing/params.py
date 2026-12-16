@@ -205,6 +205,11 @@ def _defaults():
             P("mf_lam_tecs2", "TECS2: control weight λ", 0.1, "", TUNE),
             P("mf_lim", "MFAC share of the surface/throttle range", 35.0, "%", ASSUMED + " (anti-windup)"),
         ],
+        "Fuzzy pilot (bachelor СРС1)": [
+            P("fz_t", "Stabilisation run length", 30.0, "s", ASSUMED),
+            P("fz_sigma", "Vertical turbulence σ per disturbance point", 0.2, "m/s", ASSUMED + " (10 points = 2 m/s)"),
+            P("fz_rate_k", "Rate output scale (An-2 deg/s -> small wing)", 4.0, "", ASSUMED),
+        ],
     }
 
 
