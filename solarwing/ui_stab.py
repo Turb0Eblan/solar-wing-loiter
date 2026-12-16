@@ -33,6 +33,26 @@ FX = [
 ]
 IN_NAMES = ["angle of attack α, deg", "path to the horizon γ, deg", "vertical speed, m/s", "disturbance, points"]
 OUT_NAMES = ["pitch correction Δθ, deg", "rate of change, deg/s"]
+
+# Side profile, mm: d back from the nose, y up from the pod centre line. Traced from the CAD side view of the
+# Rainbow with the 3D-printed pod (pod 291 mm with the motor, 97 mm tall; winglet 367 mm from the nose).
+POD_OUT = [(158.5, 47.5), (101.9, 48.3), (67.9, 45.3), (41.5, 35.1), (20.8, 18.1), (5.7, -4.5), (0.8, -23.4),
+           (3.0, -40.4), (11.3, -47.2), (41.5, -48.3), (158.5, -47.5)]
+NOSE_EDGE = [(117, 47.9), (79.2, 41.5), (56.6, 29.4), (41.5, 10.6), (32.1, -12.1), (30.9, -25.3), (34.0, -40.4),
+             (45.3, -47.9)]
+POD_SIDE = NOSE_EDGE + [(158.5, -47.5), (158.5, 47.5)]
+CONE = [(158.5, 47.5), (272, 30.2), (272, -19.8), (158.5, -47.5)]
+MOTOR = [(272, 17), (291, 17), (291, -7), (272, -7)]
+AIRFOIL = [(33.2, -17.7), (41.5, -10.2), (60.4, -3.4), (86.8, 2.3), (117, 4.2), (154.7, 1.9), (192.5, -3.0),
+           (222.6, -10.0), (245, -18.5), (245, -20.0), (192.5, -22.5), (117, -22.6), (60.4, -22.6),
+           (41.5, -21.5)]
+SERVO = [(139, 15), (163, 15), (163, 1), (139, 1)]
+FIN = [(198, -19.6), (247, 15.5), (361.5, 44.5), (348, 0), (366.8, -24.5), (202, -24.5)]
+PROP_D, PROP_Y = 293, 5
+CG = (110, -8)
+PROFILE = [(CONE, mix(INK, PAPER, 0.42), 1.1), (POD_OUT, mix(INK, PAPER, 0.18), 1.3),
+           (POD_SIDE, mix(INK, PAPER, 0.5), None), (MOTOR, INK, 1), (SERVO, mix(INK, PAPER, 0.85), 1),
+           (AIRFOIL, mix(INK, PAPER, 0.85), 1.2), (FIN, mix(INK, PAPER, 0.8), 1.3)]
 PX_M = 5.0          # side view, px per metre
 
 
@@ -194,9 +214,10 @@ class StabPage(AnimPage):
                 self.trails[c] = self.line([(0, 0), (0, 0)], COLS[c], 1.2, dash=(3, 3))
         self.trail = self.line([(0, 0), (0, 0)], INK, 2.0)
         self.ghost_pts = {c: self.oval(0, 0, 3, fill=COLS[c], outline="") for c in self.trails}
-        # aircraft (side profile of the Rainbow: wing root airfoil, pod below, pusher prop)
-        self.plane = self.poly([(0, 0), (1, 0), (1, 1)], fill=PAPER, outline=INK, width=1.8)
-        self.pod = self.poly([(0, 0), (1, 0), (1, 1)], fill=PAPER, outline=INK, width=1.3)
+        # aircraft: side profile of the Rainbow with the 3D-printed pod (traced from the CAD side view)
+        self.plane_items = [(self.poly([(0, 0), (1, 0), (1, 1)], fill=f, outline=INK if w else "", width=w or 1), pts)
+                            for pts, f, w in PROFILE]
+        self.nose_edge = self.line([(0, 0), (1, 1)], INK, 0.9)
         self.propl = self.line([(0, 0), (0, 0)], INK, 2.5)
         self.body_ax = self.line([(0, 0), (0, 0)], INK2, 1, dash=(5, 3))
         self.vel = self.line([(0, 0), (0, 0)], INK, 2, arrow="last")
@@ -276,21 +297,16 @@ class StabPage(AnimPage):
         # aircraft
         th = math.radians(s["theta"])
         k = 0.62                                    # px per mm
-        wing = [(-150, 0), (-120, -9), (-60, -14), (20, -12), (110, -6), (144, -1), (144, 2), (60, 3), (-60, 4),
-                (-140, 2)]
-        wing = [(-xx * k, yy * k) for xx, yy in wing]       # nose to the right
-        pod = [(-118, 4), (162, 4), (162, 30), (140, 52), (-100, 52), (-118, 34)]
-        pod = [(-xx * k, yy * k) for xx, yy in pod]
 
         def tr(pp):
             c_, s_ = math.cos(-th), math.sin(-th)
+            pp = [((CG[0] - d) * k, -(y - CG[1]) * k) for d, y in pp]      # nose to the right
             return [(cx + px * c_ - py * s_, cy + px * s_ + py * c_) for px, py in pp]
-        self.xy(self.plane, tr([(-px, py) for px, py in wing]))
-        self.xy(self.pod, tr([(-px, py) for px, py in pod]))
-        pr = tr([(-104, -24), (-104, 46)])
-        if int(t * 30) % 2:
-            pr = tr([(-104, 0), (-104, 22)])
-        self.xy(self.propl, pr)
+        for item, pts in self.plane_items:
+            self.xy(item, tr(pts))
+        self.xy(self.nose_edge, tr(NOSE_EDGE))
+        r = 64.5 if int(t * 30) % 2 else 30
+        self.xy(self.propl, tr([(PROP_D, PROP_Y - r), (PROP_D, PROP_Y + r)]))
         L = 150
         self.xy(self.body_ax, [(cx - L * math.cos(th), cy + L * math.sin(th)), (cx + L * math.cos(th), cy - L * math.sin(th))])
         g = math.radians(s["gam"])

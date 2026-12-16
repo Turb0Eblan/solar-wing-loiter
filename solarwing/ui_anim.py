@@ -26,8 +26,11 @@ GY = 656                           # gauge centre line
 ENB = (1010, 586, 1580, 752)       # endurance numbers
 CH = (70, 792, 1560, 866)          # chart
 
-# Rainbow planform (mm, x right, z forward), right half, from Модель самолёта 1.stl
-HALF = [(0, 139), (405, -61), (405, -231), (75, -105), (50, -62), (24, -62), (24, -150), (0, -155)]
+# Rainbow planform (mm, x right, z forward), right half: wing from Модель самолёта 1.stl, pod and winglets from the
+# CAD top view (pod 124 mm wide, chevron nose, tail cone to 43 mm, motor behind it)
+HALF = [(0, 139), (62, 109), (62, 104), (400, -63), (400, -174), (381, -226), (74, -106), (62, -18), (22, -133),
+        (0, -133)]
+POD = [(0, 139), (62, 109), (62, -18), (22, -133), (0, -133)]
 
 
 def rot(pts, a, cx, cy):
@@ -296,13 +299,18 @@ class AnimPage:
         right = [W(x, z) for x, z in HALF]
         left = [W(-x, z) for x, z in reversed(HALF)]
         self.poly(right + left, fill=PAPER, outline=INK, width=1.8)
+        for sgn in (-1, 1):                         # winglets, seen edge-on
+            a_, b_ = W(sgn * 400, -61), W(sgn * 406, -231)
+            self.rect(a_[0], a_[1], b_[0], b_[1], fill=FAINT, outline=INK, width=1)
         # spar + ribs (EPP wing: carbon spar)
-        self.line([W(-370, -95), W(370, -95)], INK2, 0.8, dash=(6, 3))
-        self.text(*W(-300, -86), "carbon spar", 9.5, "middle", fill=INK2)
+        for sgn in (-1, 1):                         # carbon spar along the sweep, through the pod box
+            self.line([W(sgn * 370, -125), W(sgn * 62, 15)], INK2, 0.8, dash=(6, 3))
+        self.line([W(-62, 15), W(62, 15)], INK2, 0.8, dash=(6, 3))
+        self.text(*W(-320, -128), "carbon spar", 9.5, "middle", fill=INK2)
         # elevons (hinge line + surface)
         self.elevons = []
         for sgn in (-1, 1):
-            a, b = (100, -125), (395, -228)
+            a, b = (100, -116), (381, -226)
             hinge = [W(sgn * a[0], a[1] + 40), W(sgn * b[0], b[1] + 40)]
             te = [W(sgn * b[0], b[1]), W(sgn * a[0], a[1])]
             self.line(hinge, INK, 1)
@@ -332,8 +340,10 @@ class AnimPage:
                     self.line([(xx, a[1]), (xx, b[1])], mix(INK, PAPER, 0.7), 0.6)
                 self.panels.append(dict(cell=cell, shade=shade, a=a, b=b, y=ym))
         # pod (3D print) with parts
-        pa, pb = W(-62, 112), W(62, -150)
-        self.rect(pa[0], pa[1], pb[0], pb[1], fill=PAPER, outline=INK, width=1.8)
+        pod = [W(x, z) for x, z in POD] + [W(-x, z) for x, z in reversed(POD)]
+        self.poly(pod, fill=PAPER, outline=INK, width=1.8)
+        self.line([W(-62, -18), W(62, -18)], INK2, 0.8)
+        pa = W(-62, 109)
         self.text(pa[0], pa[1] - 8, "pod, 3D print", 9, "end", fill=INK2)
 
         def part(x0_, z0_, x1_, z1_, label, fill=PAPER):
@@ -343,24 +353,24 @@ class AnimPage:
                 self.text((a_[0] + b_[0]) / 2, (a_[1] + b_[1]) / 2, label, 9, "middle", mono=True)
             return ((a_[0] + b_[0]) / 2, (a_[1] + b_[1]) / 2)
         # layout inside the pod, nose up: GPS ahead, battery on the CG, motor on the rear firewall (pusher)
-        self.p_bat = part(-17, 62, 17, -40, "")
+        self.p_bat = part(-17, 84, 17, -10, "")
         self.bat_fill = self.rect(0, 0, 0, 0, fill=mix(PAPER, INK, 0.25), outline="")
-        a_, b_ = W(-17, 62), W(17, -40)
+        a_, b_ = W(-17, 84), W(17, -10)
         self.bat_box = (a_, b_)
         self.text((a_[0] + b_[0]) / 2, a_[1] + 12, "3S", 9.5, "middle", bold=True)
-        self.p_fc = part(-48, -50, 48, -98, "PIXHAWK")
-        self.p_mppt = part(22, 62, 56, 12, "")
-        self.p_pm = part(-56, 62, -24, 38, "PM")
-        self.p_rx = part(-56, 30, -24, 6, "RX")
-        self.p_esc = part(-22, -104, 22, -124, "ESC")
-        gx, gy = W(0, 88)
+        self.p_fc = part(-38, -14, 38, -60, "PIXHAWK")
+        self.p_mppt = part(22, 84, 56, 34, "")
+        self.p_pm = part(-56, 84, -24, 60, "PM")
+        self.p_rx = part(-56, 52, -24, 28, "RX")
+        self.p_esc = part(-16, -68, 16, -90, "ESC")
+        gx, gy = W(0, 110)
         self.oval(gx, gy, 17, fill=PAPER, outline=INK, width=1.3)
         self.text(gx, gy, "GPS", 8.5, "middle", mono=True)
         self.p_gps = (gx, gy)
         # motor on the rear firewall, prop behind the pod between the elevons
-        fa, fb = W(-24, -146), W(24, -150)
+        fa, fb = W(-22, -130), W(22, -134)
         self.rect(fa[0], fa[1], fb[0], fb[1], fill=INK2, outline="")
-        ma, mb = W(-12, -129), W(12, -146)
+        ma, mb = W(-13, -134), W(13, -150)
         self.rect(ma[0], ma[1], mb[0], mb[1], fill=INK, outline="")
         mx, my = W(0, -150)
         self.line([(mx, my), (mx, my + 9)], INK, 2)
@@ -384,8 +394,9 @@ class AnimPage:
         else:
             self.w_sun = None
         # power: battery -> ESC -> motor, along the side of the pod (the Pixhawk is not on the power path)
-        self.w_mot = self.line([W(10, -40), W(10, -44), W(54, -44), W(54, -114), W(22, -114)], INK, 2.6, dash=(6, 6))
-        self.line([W(0, -124), W(0, -129)], INK, 2.6)
+        self.w_mot = self.line([W(10, -10), W(10, -12), W(44, -12), W(44, -64), W(6, -64), W(6, -68)], INK, 2.6,
+                               dash=(6, 6))
+        self.line([W(0, -90), W(0, -134)], INK, 2.6)
         self.flow_ph = 0.0
         # callouts (left and right of the wing)
         lx, rx = x0 + 6, x1 - 6
@@ -395,7 +406,7 @@ class AnimPage:
         self.co_bat = self.callout(self.p_bat, (rx, y0 + 76), ["LiPo 3S 2200 mAh", "", ""], "end")
         self.co_fc = self.callout(self.p_fc, (lx, y1 - 40), ["Pixhawk 2.4.8 · ArduPlane", "", ""])
         self.co_mot = self.callout(self.p_mot, (cx - 60, y1 - 40), ["MM1404 2900KV · 5030", "", ""])
-        self.co_elv = self.callout(W(300, -200), (rx, y1 - 40), ["Elevons", ""], "end", 110)
+        self.co_elv = self.callout(W(300, -180), (rx, y1 - 40), ["Elevons", ""], "end", 110)
 
     # ---------------------------------------------------------------- P-V curve and belugas
     def _pv(self):
