@@ -93,7 +93,7 @@ Default conditions: 21 June, take-off at 11:00, Almaty, wind 4 m/s, reserve 20 %
 
 What the numbers say:
 
-* **The four purchased panels do not pay for their own mass.** The extra 54 g costs about 2.1 W of cruise power, while the panels give only about 1.2 W. The wing flies about 1 min shorter than with no solar parts at all.
+* **The four purchased panels do not pay for their own mass.** The extra 54 g costs about 2.1 W of cruise power, while the panels give only about 1.6 W on average (1.2 Wh per flight). The wing flies about 1 min shorter than with no solar parts at all.
 * **Solar charging only pays off if the panels cover the wing.** The C60 what-if (high-efficiency cells on the upper surface) roughly doubles the flight time.
 * **MPPT at noon:** with the sun high, the P(V) curve has one peak and all trackers reach 90–92 % of the available power. P&O is as good as the swarm methods here.
 * **MPPT with low sun:** the shadow and the bank angle give a curve with several peaks, and the swarm methods pull ahead. At an 08:00 take-off, HBWO tracks 78 %, PSO 81 % and P&O 70 %. At 18:00, HBWO tracks 81 %, PSO 72 % and P&O 53 %.
