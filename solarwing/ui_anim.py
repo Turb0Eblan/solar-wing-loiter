@@ -43,6 +43,23 @@ def fmt_min(s):
     return f"{s / 60:.0f} min" if s >= 600 else f"{s / 60:.1f} min"
 
 
+MENU = {"open": False}
+
+
+def pause_for_menu(om):
+    """Mark MENU while the list of `om` is open.
+
+    On macOS a window that redraws under an open menu takes mouse clicks away from it: the choice is ignored and the
+    list stays open. Nothing is drawn while the mark is set. The class binding of the button returns only when the
+    list is closed, so one binding before it and one after it are enough.
+    """
+    tags = om.bindtags()
+    om.bindtags((tags[0], "MenuOpens", tags[1], "MenuClosed") + tuple(tags[2:]))
+    for ev in ("<Button-1>", "<space>", "<<Invoke>>"):
+        om.bind_class("MenuOpens", ev, lambda _e: MENU.update(open=True))
+        om.bind_class("MenuClosed", ev, lambda _e: MENU.update(open=False))
+
+
 def option_menu(parent, options, value, command, width=None):
     """Option menu that shows translated names and reports the original ones. Returns (menu, variable)."""
     var = tk.StringVar(value=tr(value))
@@ -52,6 +69,7 @@ def option_menu(parent, options, value, command, width=None):
         om["menu"].add_radiobutton(label=tr(o), variable=var, value=tr(o), command=lambda o=o: command(o))
     if width:
         om.configure(width=width)
+    pause_for_menu(om)
     return om, var
 
 
@@ -623,6 +641,10 @@ class AnimPage:
 
     # ------------------------------------------------------------ frame loop
     def _tick(self):
+        if MENU["open"]:
+            self._last = None
+            self._job = self.cv.after(50, self._tick) if self.active else None
+            return
         now = time.perf_counter()
         dt = 0.0 if self._last is None else min(0.1, now - self._last)
         self._last = now

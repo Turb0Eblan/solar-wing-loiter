@@ -4,6 +4,7 @@ import gc
 import json
 import math
 import os
+import sys
 import threading
 import traceback
 import tkinter as tk
@@ -21,7 +22,7 @@ from .params import (Params, PARTS, CHARGER, PANEL_PRESETS, TRACKERS, AUTOPILOTS
                      NOTE_NO_RUDDER, mass_budget)
 from . import sim  # noqa: E402
 from .view import make_view, SHORT  # noqa: E402
-from .ui_anim import AnimPage, option_menu  # noqa: E402
+from .ui_anim import AnimPage, MENU, option_menu, pause_for_menu  # noqa: E402
 from .ui_stab import StabPage  # noqa: E402
 from .ui_panels import PanelsPage  # noqa: E402
 
@@ -77,8 +78,11 @@ class App:
         for name in PAGES:
             ttk.Button(top, text=tr(name), command=lambda n=name: self.show(n)).pack(side="left", padx=(0, 2))
         self.lang_var = tk.StringVar(value=i18n.LANGS[i18n.lang])
-        ttk.OptionMenu(top, self.lang_var, self.lang_var.get(), *i18n.LANGS.values(),
-                       command=lambda n: root.after(50, self._pick_lang, n)).pack(side="right")
+        om = ttk.OptionMenu(top, self.lang_var, self.lang_var.get(), *i18n.LANGS.values(),
+                            command=lambda n: root.after(50, self._pick_lang, n))
+        om.pack(side="right")
+        pause_for_menu(om)
+        MENU["open"] = False       # the old language menu is gone together with its closing event
         ttk.Label(top, text=tr("Language:")).pack(side="right", padx=(0, 3))
         row2 = ttk.Frame(root, padding=(6, 0, 6, 4))
         row2.pack(side="top", fill="x")
@@ -235,6 +239,9 @@ class App:
         th.start()
 
         def poll():
+            if MENU["open"]:
+                self.root.after(80, poll)
+                return
             if "p" in box:
                 self.prog["value"] = box["p"][0]
                 self.status.configure(text=tr(box["p"][1]))
@@ -809,6 +816,7 @@ class ReportPage:
 
 
 def main():
+    sys.setswitchinterval(0.0005)      # the calculation thread gives way sooner: the window answers while it runs
     root = tk.Tk()
     App(root)
     root.mainloop()

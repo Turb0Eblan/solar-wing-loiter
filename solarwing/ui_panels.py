@@ -13,7 +13,7 @@ from . import panels
 from .i18n import tr
 from .layout import leading, rear, pack
 from .style import INK, INK2, SUN, ADAPT, GHOST, FAINT, PAPER, GOOD, BAD, mix
-from .ui_anim import HALF, POD, option_menu
+from .ui_anim import HALF, POD, MENU, option_menu
 
 COLS = (("n", "pieces", 60), ("top", "fit on wing", 75), ("wire", "wiring", 90), ("board", "MPPT board", 95),
         ("mass", "aircraft, g", 75), ("sun", "from the sun, W", 105), ("time", "flight, min", 80),
@@ -101,6 +101,9 @@ class PanelsPage:
         th.start()
 
         def poll():
+            if MENU["open"]:
+                self.app.root.after(100, poll)
+                return
             here = self.app.pages["Panels"]            # the page is rebuilt when the language changes
             if "p" in box and here is self:
                 self.info.configure(text=f"{100 * box['p'][0]:.0f} %  " + tr(box["p"][1]))
