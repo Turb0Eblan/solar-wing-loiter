@@ -65,7 +65,9 @@ def main():
         data["flights"][key] = {"a": pack_flight(arr, mode != SOLAR_MODES[2]), "s": summ}
     for panel, name in ((v["panel_set"], "bought"), (sim.C60, "c60")):
         ps = PANEL_PRESETS[panel]
-        data["panels"][name] = {"n": ps["n"], "stc": String(ps).stc_power, "label": panel}
+        data["panels"][name] = {"n": ps["n"], "stc": String(ps).stc_power, "label": panel,
+                                "eff": ps.get("eff") or v["mppt_eff"], "boost": bool(ps.get("boost")),
+                                "strips": ps.get("strips")}
     for c in res["cases"]:
         e = c["end"]
         k = max(1, len(e["t"]) // 160)

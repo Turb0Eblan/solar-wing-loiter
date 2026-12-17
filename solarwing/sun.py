@@ -68,11 +68,12 @@ POD_HALF_W = 0.062  # pod half width (m), from the .stl
 PANEL_W = 0.07
 
 
-def panel_light(dni, dhi, el, az, phi, theta, psi, n_panels, pod_h, cloud=0.0):
+def panel_light(dni, dhi, el, az, phi, theta, psi, n_panels, pod_h, cloud=0.0, layout=None):
     """Light on each panel (W/m²), its incidence cosine and the shaded share of each panel.
 
     cloud: share of direct light blocked (0..1). The shadow is the pod's (height pod_h) cast across the
     wing: a panel on the side away from the sun is shaded when the sun is low over the wing plane.
+    layout: (x, y, width) of each panel in metres; without it the panels are spread evenly.
     """
     if dni <= 0.0:
         return [0.0] * n_panels, 0.0, [0.0] * n_panels
@@ -85,13 +86,13 @@ def panel_light(dni, dhi, el, az, phi, theta, psi, n_panels, pod_h, cloud=0.0):
     diffuse = dhi * (1 + math.cos(tilt)) / 2 + 0.2 * (dhi + dni * math.sin(el)) * (1 - math.cos(tilt)) / 2
     direct = dni * max(cosi, 0.0) * (1.0 - cloud)
     out, shade = [], []
-    for (_x, y) in panel_layout(n_panels):
+    for (_x, y, w) in layout or [(x, y, PANEL_W) for x, y in panel_layout(n_panels)]:
         f = 0.0
         if 0.0 < cosi < 0.95 and sb[1] * y < 0:     # sun on the other side of the pod
             tan_el = cosi / max(math.sqrt(max(1 - cosi * cosi, 1e-9)), 1e-6)
             reach = pod_h / max(tan_el, 1e-3) * abs(sb[1]) / max(math.hypot(sb[0], sb[1]), 1e-6)
-            near = abs(y) - POD_HALF_W - PANEL_W / 2
-            f = max(0.0, min(1.0, (reach - near) / PANEL_W))
+            near = abs(y) - POD_HALF_W - w / 2
+            f = max(0.0, min(1.0, (reach - near) / w))
         # cells in one panel are in series: a shadow over a third of the cells takes the direct
         # current of the whole panel down to the shaded cells' level
         out.append(diffuse + direct * (1.0 - min(1.0, 3.0 * f)))

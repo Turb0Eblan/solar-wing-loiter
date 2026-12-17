@@ -37,18 +37,29 @@ class Panel:
 
 
 class String:
-    """n identical panels in series."""
+    """n identical panels in series, or np equal strings of them in parallel."""
 
     def __init__(self, preset, n=None, bypass=True, tcv=-0.35, tci=0.05):
         self.panel = Panel(preset["voc"], preset["isc"], preset["vmp"], preset["imp"], preset["ns"])
         self.n = n or preset["n"]
+        self.np = preset.get("np", 1)
+        self.layout = preset.get("layout")
+        self.boost = preset.get("boost", False)
         self.bypass = bypass
         self.tcv, self.tci = tcv, tci
         self.stc_power = self.n * preset["vmp"] * preset["imp"]
         self.grid = np.linspace(0.0, 1.0, 241)
 
     def curve(self, light, tc):
-        """Return (V, I) arrays of the string curve, V decreasing with I, for per-panel light list."""
+        """Return (V, I) arrays of the whole array, V decreasing with I, for per-panel light list."""
+        if self.np == 1:
+            return self._series(light, tc)
+        k = self.n // self.np
+        parts = [self._series(light[i:i + k], tc) for i in range(0, self.n, k)]
+        V = np.linspace(max(p[0][0] for p in parts), 0.0, 481)
+        return V, sum(np.interp(V, p[0][::-1], p[1][::-1], right=0.0) for p in parts)
+
+    def _series(self, light, tc):
         p = self.panel
         pars = [p.params_at(g, tc, self.tcv, self.tci) for g in light]
         imax = max(max(x[0] for x in pars), 1e-6)

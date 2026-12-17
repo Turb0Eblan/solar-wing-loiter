@@ -67,7 +67,10 @@ class View:
         self.charging = mode == SOLAR_MODES[0]
         ps = PANEL_PRESETS[panel] if fmode != SOLAR_MODES[2] else None
         self.n_panels = ps["n"] if ps else 0
-        self.panel_name = "C60 13-cell group" if (ps and ps["n"] == 2) else "70x70 0.55 W"
+        self.strips = ps.get("strips") if ps else None
+        self.boost = bool(ps and ps.get("boost"))
+        self.eff = (ps.get("eff") if ps else None) or v["mppt_eff"]
+        self.panel_name = "4 strips of C60" if self.strips else "70x70 0.55 W"
         self.p_stc = String(ps).stc_power if ps else 0.0
         self.mass = self.summ["mass"]
         rho = self.summ["rho"]
@@ -100,7 +103,7 @@ class View:
         dt = np.diff(t, prepend=t[0])
         p_in = np.zeros_like(t)
         if self.charging and self.n_panels:
-            p_in = a["P_" + self.tracker] * v["mppt_eff"]
+            p_in = a["P_" + self.tracker] * self.eff
         i = (a["p_load"] - p_in) / np.maximum(a["v_bat"], 1.0)
         self.soc = v["soc0"] / 100 - np.cumsum(i * dt) / (v["cap"] * 3600)
 
@@ -118,7 +121,7 @@ class View:
         c1 = find("Panels fitted, MPPT off", 1)
         trk = sel["tracker"]
         c2 = find("Panels + " + SHORT.get(trk, trk), ai, trk) or find("Panels + " + SHORT.get(trk, trk), 1, trk)
-        c3 = find("C60 wing (what-if) + HBWO", 1)
+        c3 = find("C60 strips (to buy) + HBWO", 1)
         if c0:
             rows.append(("No solar parts", c0["t_end"], f"{c0['mass'] * 1000:.0f} g · {c0['p_load']:.1f} W",
                          self.mode == SOLAR_MODES[2]))
@@ -129,7 +132,7 @@ class View:
             rows.append((f"Purchased panels + {SHORT.get(trk, trk)}", c2["t_end"],
                          f"{c2['e_sun']:.2f} Wh from the sun", self.mode == SOLAR_MODES[0] and self.n_panels == 4))
         if c3:
-            rows.append(("C60 wing (what-if) + HBWO", c3["t_end"], f"{c3['e_sun']:.1f} Wh from the sun",
+            rows.append(("C60 strips (to buy) + HBWO", c3["t_end"], f"{c3['e_sun']:.1f} Wh from the sun",
                          self.mode == SOLAR_MODES[0] and self.n_panels == 2))
         return rows
 
@@ -210,7 +213,7 @@ class View:
         cap, fx, note = FX[k]
         n = self.summ["searches"].get(self.tracker, 0) if self.summ["searches"] else 0
         if k == "energy":
-            ps = s.get("P_sel", 0.0) * v["mppt_eff"]
+            ps = s.get("P_sel", 0.0) * self.eff
             note = (f"P_load {s['p_load']:.1f} W   ·   η·P_pv {ps:.2f} W   ·   net {s['p_load'] - ps:.1f} W"
                     if self.n_panels else f"P_load {s['p_load']:.1f} W   ·   no solar input")
         else:

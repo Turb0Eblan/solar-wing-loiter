@@ -324,7 +324,7 @@ class AnimPage:
         for sgn in (-1, 1):                         # carbon spar along the sweep, through the pod box
             self.line([W(sgn * 370, -125), W(sgn * 62, 15)], INK2, 0.8, dash=(6, 3))
         self.line([W(-62, 15), W(62, 15)], INK2, 0.8, dash=(6, 3))
-        self.text(*W(-320, -128), "carbon spar", 9.5, "middle", fill=INK2)
+        self.text(*W(-345 if V.strips else -320, -100 if V.strips else -128), "carbon spar", 9.5, "middle", fill=INK2)
         # elevons (hinge line + surface)
         self.elevons = []
         for sgn in (-1, 1):
@@ -337,22 +337,25 @@ class AnimPage:
         # panels
         self.panels = []
         n = V.n_panels
-        if n:
+        if V.strips:
+            for sgn in (-1, 1):
+                ids = [self.poly([W(sgn * x, z) for x, z in q], fill=mix(PAPER, SUN, 0.1), outline=INK, width=1.1)
+                       for q in V.strips]
+                x0s = [sgn * p[0] for q in V.strips for p in q]
+                z0s = [p[1] for q in V.strips for p in q]
+                self.panels.append(dict(strips=ids, a=W(min(x0s), max(z0s)), b=W(max(x0s), min(z0s)), y=sgn * 0.2))
+        elif n:
             lay = panel_layout(n)
             for (xm, ym) in lay:
                 px = ym * 1000
                 zc = 0.0 if abs(px) < 180 else -45
-                if n == 2:
-                    pw, pc = 240, 150
-                    zc = -20
-                else:
-                    pw, pc = 70, 70
+                pw, pc = 70, 70
                 a = W(px - pw / 2, zc + pc / 2)
                 b = W(px + pw / 2, zc - pc / 2)
                 cell = self.rect(a[0], a[1], b[0], b[1], fill=mix(PAPER, SUN, 0.1), outline=INK, width=1.3)
                 shade = self.rect(a[0], a[1], a[0], b[1], fill=mix(INK, PAPER, 0.55), outline="")
                 # cell grid
-                cols = 11 if n == 4 else 13
+                cols = 11
                 for i in range(1, cols):
                     xx = a[0] + (b[0] - a[0]) * i / cols
                     self.line([(xx, a[1]), (xx, b[1])], mix(INK, PAPER, 0.7), 0.6)
@@ -418,9 +421,9 @@ class AnimPage:
         self.flow_ph = 0.0
         # callouts (left and right of the wing)
         lx, rx = x0 + 6, x1 - 6
-        self.co_pan = self.callout(W(-230 if n == 4 else -150, -45 if n == 4 else -20), (lx, y0 + 30),
+        self.co_pan = self.callout(W(-230, -45), (lx, y0 + 30),
                                    ["Solar panels" if n else "No panels", "", ""]) if n else []
-        self.co_mppt = self.callout(self.p_mppt, (rx, y0 + 24), ["4 A buck MPPT", "", ""], "end") if n else []
+        self.co_mppt = self.callout(self.p_mppt, (rx, y0 + 24), ["Step-up MPPT" if V.boost else "4 A buck MPPT", "", ""], "end") if n else []
         self.co_bat = self.callout(self.p_bat, (rx, y0 + 76), ["LiPo 3S 2200 mAh", "", ""], "end")
         self.co_fc = self.callout(self.p_fc, (lx, y1 - 40), ["Pixhawk 2.4.8 · ArduPlane", "", ""])
         self.co_mot = self.callout(self.p_mot, (cx - 60, y1 - 40), ["MM1404 2900KV · 5030", "", ""])
@@ -735,6 +738,12 @@ class AnimPage:
             lt = s["light"] / 1000.0
             shade = s.get("shade_p", [])
             for i, pnl in enumerate(self.panels):
+                if "strips" in pnl:
+                    f = min(shade[i] if i < len(shade) else 0.0, 1.0)
+                    col = mix(mix(PAPER, SUN, 0.1 + 0.55 * min(max(lt, 0), 1.1)), mix(INK, PAPER, 0.55), f)
+                    for item in pnl["strips"]:
+                        self.cfg(item, fill=col)
+                    continue
                 self.cfg(pnl["cell"], fill=mix(PAPER, SUN, 0.1 + 0.55 * min(max(lt, 0), 1.1)))
                 f = shade[i] if i < len(shade) else 0.0
                 a, b = pnl["a"], pnl["b"]
@@ -772,6 +781,8 @@ class AnimPage:
         if self.co_mppt:
             vop = s.get("V_sel", 0.0)
             d = s["v_bat"] / vop if vop > 1 else 0
+            if V.boost:
+                d = max(0.0, 1 - vop / s["v_bat"])
             self.cfg(self.co_mppt[1], text=f"V_pv {vop:5.2f} V  d = {d:.2f}")
             self.cfg(self.co_mppt[2], text=f"I_chg {s.get('P_sel', 0) * V.v['mppt_eff'] / s['v_bat']:.3f} A")
         self.cfg(self.co_bat[1], text=f"{s['v_bat']:.2f} V  SoC {100 * s['soc']:.1f} %")
@@ -792,7 +803,7 @@ class AnimPage:
         xl = self.pvx(lo)
         self.xy(self.pv_block, [(x0 + 30, y0 + 16), (xl, y1 - 24)])
         self.xy(self.pv_block_t, [(x0 + 36, y1 - 36)])
-        self.cfg(self.pv_block_t, text=f"< {lo:.1f} V: buck\ncannot charge 3S")
+        self.cfg(self.pv_block_t, text="" if V.boost else f"< {lo:.1f} V: buck\ncannot charge 3S")
 
         def p_at(v_):
             if v_ >= Vc[0]:

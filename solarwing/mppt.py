@@ -236,7 +236,11 @@ def buck_ok(v_pv, v_bat, headroom):
     return v_pv >= v_bat + headroom
 
 
-def window(v_bat, voc, headroom):
+def window(v_bat, voc, headroom, boost=False):
+    """Voltages the converter can use: above the battery for a step-down board, below it for a step-up one."""
+    if boost:
+        hi = min(voc, v_bat - headroom)
+        return min(1.0, 0.5 * hi), hi
     lo = v_bat + headroom
     return lo, max(voc, lo + 0.1)
 

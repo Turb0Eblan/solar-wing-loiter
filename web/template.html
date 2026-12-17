@@ -25,7 +25,7 @@
 <div id="bar">
   <button id="play"></button>
   <label data-t="Solar"></label><select id="mode"></select>
-  <label data-t="Panels"></label><select id="panel"><option value="bought" data-t="purchased 4 × 0.55 W"></option><option value="c60" data-t="C60 wing (what-if)"></option></select>
+  <label data-t="Panels"></label><select id="panel"><option value="bought" data-t="purchased 4 × 0.55 W"></option><option value="c60" data-t="C60 strips (to buy)"></option></select>
   <label data-t="MPPT"></label><select id="tracker"></select>
   <label data-t="Autopilot"></label><select id="ap"></select>
   <span id="speeds"></span>
@@ -116,7 +116,7 @@ function build() {
   // battery state in the window
   const soc = new Float64Array(n); let q = V.soc0/100;
   for (let i=0;i<n;i++) { const dt = i? a.t[i]-a.t[i-1] : 0;
-    const pin = (charging && P) ? a["P_"+sel.tracker][i]*V.mppt_eff : 0;
+    const pin = (charging && P) ? a["P_"+sel.tracker][i]*P.eff : 0;
     q -= (a.p_load[i]-pin)/Math.max(a.v_bat[i],1)*dt/(V.cap*3600); soc[i]=q; }
   const ev=[];
   if (V.gust_t>0) ev.push([V.gust_t, `gust ${V.gust_v.toFixed(0)} m/s`, 8]);
@@ -126,12 +126,12 @@ function build() {
   const find=(label, ai, trk)=>D.cases.find(c=>c.label===label && c.autopilot===D.autopilots[ai] && (!trk || c.tracker===trk));
   const sh = SHORT[sel.tracker];
   const c0=find("No solar parts", sel.ap), c1=find("Panels fitted, MPPT off",1),
-        c2=find("Panels + "+sh, sel.ap, sel.tracker)||find("Panels + "+sh, 1, sel.tracker), c3=find("C60 wing (what-if) + HBWO",1);
+        c2=find("Panels + "+sh, sel.ap, sel.tracker)||find("Panels + "+sh, 1, sel.tracker), c3=find("C60 strips (to buy) + HBWO",1);
   const rows=[];
   if (c0) rows.push(["No solar parts", c0.t_end, `${(c0.mass*1000).toFixed(0)} g · ${c0.p_load.toFixed(1)} W`, sel.mode===D.modes[2]]);
   if (c1) rows.push(["Panels on board, not charging", c1.t_end, `${(c1.mass*1000).toFixed(0)} g · +${((c1.mass-c0.mass)*1000).toFixed(0)} g`, sel.mode===D.modes[1]]);
   if (c2) rows.push([`Purchased panels + ${sh}`, c2.t_end, `${c2.e_sun.toFixed(2)} Wh from the sun`, sel.mode===D.modes[0] && sel.panel==="bought"]);
-  if (c3) rows.push(["C60 wing (what-if) + HBWO", c3.t_end, `${c3.e_sun.toFixed(1)} Wh from the sun`, sel.mode===D.modes[0] && sel.panel==="c60"]);
+  if (c3) rows.push(["C60 strips (to buy) + HBWO", c3.t_end, `${c3.e_sun.toFixed(1)} Wh from the sun`, sel.mode===D.modes[0] && sel.panel==="c60"]);
   view = { a, g:G.a, s:F.s, soc, n, T:a.t[n-1], P, charging, adaptive:sel.ap===1, ev, rows,
            key:`${fpanel}|${fmode}|${sel.ap}`, vstall:D.v_stall[`${fpanel}|${fmode}|${sel.ap}`],
            apShort: sel.ap===1?"PID + MFAC":"ArduPilot PID", ghShort: sel.ap===1?"ArduPilot PID":"PID + MFAC" };
@@ -164,7 +164,7 @@ function formula(s) {
     return [sel.tracker==="PSO"?"pso":s.fx, `α = ${V.hb_alpha}  β = ${V.hb_beta}  μ = ${V.hb_mu}  ·  ${V.hb_pop} belugas, ${V.hb_iter} iterations`];
   if (s.l1 || Math.abs(s.xtrack)>4) return ["l1", `ω = 2π / NAVL1_PERIOD   ·   radial error ${s.xtrack>=0?"+":""}${s.xtrack.toFixed(1)} m`];
   if (view.adaptive && s.mf && Math.floor(s.t/12)%2===1) return ["mfac", "added to the ArduPilot PID output:  u = u_PID + σ u_MFAC"];
-  const ps = s.Psel*V.mppt_eff;
+  const ps = s.Psel*(view.P?view.P.eff:V.mppt_eff);
   return ["energy", view.P ? `P_load ${s.p_load.toFixed(1)} W   ·   η·P_pv ${ps.toFixed(2)} W   ·   net ${(s.p_load-ps).toFixed(1)} W`
                            : `P_load ${s.p_load.toFixed(1)} W   ·   no solar input`];
 }
@@ -247,18 +247,21 @@ function wing(s,dt){
   const outline=HALF.map(([x,z])=>W(x,z)).concat(HALF.slice().reverse().map(([x,z])=>W(-x,z)));
   poly(outline, C.paper, C.ink, 1.8);
   [-1,1].forEach(sg=>{ const a=W(sg*400,-61), b=W(sg*406,-231); rect(Math.min(a[0],b[0]),a[1],Math.max(a[0],b[0]),b[1],C.faint,C.ink,1); });
-  [-1,1].forEach(sg=>line([W(sg*370,-125),W(sg*62,15)],C.ink2,0.8,[6,3])); line([W(-62,15),W(62,15)],C.ink2,0.8,[6,3]); { const p=W(-320,-128); text(p[0],p[1],"carbon spar",9.5,"middle",{fill:C.ink2}); }
+  [-1,1].forEach(sg=>line([W(sg*370,-125),W(sg*62,15)],C.ink2,0.8,[6,3])); line([W(-62,15),W(62,15)],C.ink2,0.8,[6,3]); { const st=view.P && view.P.strips, p=st?W(-345,-100):W(-320,-128); text(p[0],p[1],"carbon spar",9.5,"middle",{fill:C.ink2}); }
   [-1,1].forEach((sg,i)=>{ const hinge=[W(sg*100,-76),W(sg*381,-186)], te=[W(sg*381,-226),W(sg*100,-116)];
     const d=(s.de + (i===1?s.da:-s.da))*180/Math.PI; line(hinge,C.ink,1);
     poly(hinge.concat(te), mix(C.paper, d>0?C.adapt:C.ink, Math.min(Math.abs(d)/20,1)*0.6), C.ink, 1); });
-  const lay = n===4 ? [-0.23,-0.14,0.14,0.23] : n===2 ? [-0.20,0.20] : [];
+  const lay = n===4 ? [-0.23,-0.14,0.14,0.23] : [];
   const lt = (s.light||0)/1000, panels=[];
-  lay.forEach((ym,i)=>{ const px=ym*1000; let zc=Math.abs(px)<180?0:-45, pw=70, pc=70; if(n===2){pw=240;pc=150;zc=-20;}
+  lay.forEach((ym,i)=>{ const px=ym*1000; let zc=Math.abs(px)<180?0:-45, pw=70, pc=70;
     const a=W(px-pw/2,zc+pc/2), b=W(px+pw/2,zc-pc/2); panels.push({a,b,y:ym});
     rect(a[0],a[1],b[0],b[1], mix(C.paper,C.sun,0.1+0.55*Math.min(Math.max(lt,0),1.1)), C.ink, 1.3);
     const f = s.shade ? (s.shade[i]||0) : 0;
     if (f>0.01) { const w=(b[0]-a[0])*Math.min(f,1), xa = ym>0? a[0] : b[0]-w; rect(xa,a[1],xa+w,b[1], mix(C.ink,C.paper,0.55), null); }
-    const cols=n===4?11:13; for (let c=1;c<cols;c++){ const xx=a[0]+(b[0]-a[0])*c/cols; line([[xx,a[1]],[xx,b[1]]],mix(C.ink,C.paper,0.7),0.6); } });
+    const cols=11; for (let c=1;c<cols;c++){ const xx=a[0]+(b[0]-a[0])*c/cols; line([[xx,a[1]],[xx,b[1]]],mix(C.ink,C.paper,0.7),0.6); } });
+  if (view.P && view.P.strips) [-1,1].forEach((sg,i)=>{ const f=Math.min(s.shade?(s.shade[i]||0):0,1), col=mix(mix(C.paper,C.sun,0.1+0.55*Math.min(Math.max(lt,0),1.1)), mix(C.ink,C.paper,0.55), f);
+    const xs=view.P.strips.flat().map(p=>sg*p[0]), zs=view.P.strips.flat().map(p=>p[1]); panels.push({a:W(Math.min(...xs),Math.max(...zs)),b:W(Math.max(...xs),Math.min(...zs)),y:sg*0.2});
+    view.P.strips.forEach(q=>poly(q.map(([x,z])=>W(sg*x,z)), col, C.ink, 1.1)); });
   const pa=W(-62,109); poly(POD.map(([x,z])=>W(x,z)).concat(POD.slice().reverse().map(([x,z])=>W(-x,z))),C.paper,C.ink,1.8); line([W(-62,-18),W(62,-18)],C.ink2,0.8); text(pa[0],pa[1]-8,"pod, 3D print",9,"end",{fill:C.ink2});
   const part=(a0,z0,a1,z1,lab)=>{ const a=W(a0,z0), b=W(a1,z1); rect(a[0],a[1],b[0],b[1],C.paper,C.ink,1); if(lab) text((a[0]+b[0])/2,(a[1]+b[1])/2,lab,9,"middle",{mono:true}); return [(a[0]+b[0])/2,(a[1]+b[1])/2]; };
   const ba=W(-17,84), bb=W(17,-10); rect(ba[0],ba[1],bb[0],bb[1],C.paper,C.ink,1);
@@ -278,8 +281,8 @@ function wing(s,dt){
     line([pM,[pM[0],pM[1]+26],[pBat[0]+14,pM[1]+26]], C.sun, 1+3*r, [6,6], -flowPh*r*2*S); }
   line([W(10,-10),W(10,-12),W(44,-12),W(44,-64),W(6,-64),W(6,-68)], C.ink, 2.6, [6,6], flowPh*Math.min(s.p_load/30,3)*S); line([W(0,-90),W(0,-134)],C.ink,2.6);
   const lx=x0+6, rx=x1-6, vop=s.Vsel||0;
-  if (n) { callout(W(n===4?-230:-150, n===4?-45:-20),[lx,y0+30],["Solar panels", `${n} x ${n===4?"70x70 0.55 W":"C60 13-cell group"}`, `${(s.light||0).toFixed(0)} W/m²  shade ${(100*Math.max(...(s.shade||[0]))).toFixed(0)} %`]);
-    callout(pM,[rx,y0+24],["4 A buck MPPT", `V_pv ${vop.toFixed(2)} V  d = ${(vop>1?s.v_bat/vop:0).toFixed(2)}`, `I_chg ${(s.Psel*V.mppt_eff/s.v_bat).toFixed(3)} A`],"end"); }
+  if (n) { callout(W(-230,-45),[lx,y0+30],["Solar panels", `${n} x ${n===4?"70x70 0.55 W":"4 strips of C60"}`, `${(s.light||0).toFixed(0)} W/m²  shade ${(100*Math.max(...(s.shade||[0]))).toFixed(0)} %`]);
+    callout(pM,[rx,y0+24],[view.P.boost?"Step-up MPPT":"4 A buck MPPT", `V_pv ${vop.toFixed(2)} V  d = ${(view.P.boost?Math.max(0,1-vop/s.v_bat):vop>1?s.v_bat/vop:0).toFixed(2)}`, `I_chg ${(s.Psel*view.P.eff/s.v_bat).toFixed(3)} A`],"end"); }
   callout(pBat,[rx,y0+76],["LiPo 3S 2200 mAh", `${s.v_bat.toFixed(2)} V  SoC ${(100*s.soc).toFixed(1)} %`, `I ${(s.p_load/s.v_bat).toFixed(2)} A out`],"end");
   callout(pFc,[lx,y1-40],["Pixhawk 2.4.8 · ArduPlane", `LOITER · L1 ${s.l1?"capture":"circle"}`, view.apShort]);
   callout(pMot,[cx-60,y1-40],["MM1404 2900KV · 5030", `${s.rpm.toFixed(0)} rpm  ${s.i_motor.toFixed(1)} A`, `thr ${(100*s.thr).toFixed(0)} %  ${s.p_motor.toFixed(1)} W`]);
@@ -290,7 +293,7 @@ function pv(s){
   if (!view.P) { text((x0+x1)/2,(y0+y1)/2,"no panels in this case",12,"middle",{fill:C.ink2}); return; }
   const vx=v=>x0+30+(x1-x0-40)*v/view.vmax, py=p=>y1-24-(y1-y0-48)*p/view.pmax;
   const [Vc,Pc,lo]=s.curve;
-  rect(x0+30,y0+16,vx(lo),y1-24,C.faint,null); text(x0+36,y1-44,`< ${lo.toFixed(1)} V: buck\ncannot charge 3S`,9,"start",{fill:C.ink2});
+  rect(x0+30,y0+16,vx(lo),y1-24,C.faint,null); if (!view.P.boost) text(x0+36,y1-44,`< ${lo.toFixed(1)} V: buck\ncannot charge 3S`,9,"start",{fill:C.ink2});
   line([[x0+30,y1-24],[x1-8,y1-24]],C.ink,1); line([[x0+30,y1-24],[x0+30,y0+16]],C.ink,1);
   text(x1-8,y1-10,"V",10.5,"end",{fill:C.ink2}); text(x0+34,y0+22,"P, W",10.5,"start",{fill:C.ink2});
   for (let v=0; v<=view.vmax; v+=5) text(vx(v),y1-12,String(v),9,"middle",{mono:true,fill:C.ink2});

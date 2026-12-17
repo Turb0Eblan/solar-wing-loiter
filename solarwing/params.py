@@ -10,6 +10,8 @@ import copy
 import json
 import math
 
+from .layout import pack
+
 KIT = "DW Hobby E05 Rainbow V2 kit (800 mm, 1404 2900KV, 5030, ESC 10 A)"
 STL = "Модель самолёта 1.stl (planform 0.156 m², span 0.81 m)"
 XLSX = "Список закупок.xlsx"
@@ -50,15 +52,27 @@ CHARGER = ("Ground charger", "iMAX B6 80 W (not carried)", 0, 14130, "", False)
 
 
 # ---------------------------------------------------------------- solar options
+C60_STRIPS = [[tuple(p) for p in q] for q in pack(125, 41.7)[:4]]       # right half, mm, the outer four
+
+
+def _nearest(strips):
+    """(x, y, width) in metres of the strip next to the pod: a shadow on it limits the whole half."""
+    q = strips[-1]
+    xs = [p[0] for p in q]
+    return sum(p[1] for p in q) / 4000, sum(xs) / 4000, (max(xs) - min(xs)) / 1000
+
+
+_X, _Y, _W = _nearest(C60_STRIPS)
+_C60_LAYOUT = [(_X, -_Y, _W), (_X, _Y, _W)]
 PANEL_PRESETS = {
     "4 x 70x70 mm 0.55 W (purchased)": dict(n=4, voc=6.6, isc=0.12, vmp=5.5, imp=0.10, ns=11, area=0.0049,
                                              mass_each=9.0, note="TZT epoxy mini panel, rated 5.5 V / 110 mA"),
-    # SunPower C60 (125 mm, 0.687 V / 6.3 A / 3.4 W) cut in quarters: 26 quarters in series give
-    # Vmp 15.1 V (enough headroom above a full 3S pack) on 0.10 m² of the 0.156 m² wing. Modelled as
-    # 2 groups of 13 quarters, each with its own bypass diode.
-    "Wing covered: 26 SunPower C60 quarter-cells (what-if)": dict(
-        n=2, voc=13 * 0.687, isc=6.3 / 4, vmp=13 * 0.582, imp=5.93 / 4, ns=13, area=13 * 0.0039,
-        mass_each=33.0, note="13 C60 quarter-cells, laminated (what-if, not bought)"),
+    # Best set of the Panels page: 3 SunPower C60 cells (125 mm, 0.687 V / 6.3 A) cut into thirds, 8 strips in
+    # series, 4 on each half-wing with a bypass diode per half. 4.7 V needs a step-up MPPT board.
+    "SunPower C60: 8 strips 125x42 mm + step-up MPPT (to buy)": dict(
+        n=2, voc=4 * 0.687, isc=2.1, vmp=4 * 0.582, imp=1.977, ns=4, area=4 * 0.0052, mass_each=13.6, boost=True,
+        board=20.0, eff=0.85, layout=_C60_LAYOUT, strips=C60_STRIPS,
+        note="4 strips of SunPower C60, 1/3 cell each, laminated (not bought)"),
 }
 
 TRACKERS = ("HBWO (beluga, hybrid)", "BWO (beluga, plain)", "PSO", "P&O")
@@ -154,6 +168,7 @@ def _defaults():
             P("pod_h", "Pod height above the wing (shadow)", 0.098, "m", "Артур Самолёт .stl"),
             P("mppt_eff", "MPPT buck efficiency", 0.90, "", EST),
             P("mppt_vmin", "MPPT minimum headroom Vin - Vbat", 1.5, "V", EST),
+            P("usd_kzt", "Dollar rate for panel prices", 460.0, "KZT/USD", ASSUMED + ", December 2026"),
             P("mppt_dt", "MPPT sample period", 0.05, "s", ASSUMED),
             P("mppt_noise", "Power measurement noise", 0.5, "%", ASSUMED),
         ],
@@ -263,6 +278,12 @@ class Params:
                 pass
 
 
+def preset(v):
+    """Data of the chosen panel set: a name from PANEL_PRESETS or a ready dict from panels.make_set."""
+    p = v["panel_set"]
+    return p if isinstance(p, dict) else PANEL_PRESETS[p]
+
+
 def mass_budget(v, solar_mode):
     """Rows (name, model, grams) and total mass [kg] for a solar mode."""
     rows = []
@@ -270,10 +291,14 @@ def mass_budget(v, solar_mode):
         if solar and solar_mode == SOLAR_MODES[2]:
             continue
         if name == "Solar panels":
-            ps = PANEL_PRESETS[v["panel_set"]]
+            ps = preset(v)
             g = ps["n"] * ps["mass_each"]
             model = f"{ps['n']} x " + ps["note"]
+        if name == "MPPT board":
+            g = preset(v).get("board", g)
         rows.append((name, model, g, src))
+    if v.get("mass_extra"):
+        rows.append(("Extra mass", "", v["mass_extra"], ""))
     total = sum(r[2] for r in rows)
     return rows, total / 1000.0
 

@@ -13,6 +13,7 @@ class Wind:
         self.h = max(h, 10.0)
         lvl = int(v["turb"])
         self.sw = 0.1 * W20.get(lvl, 0.0)
+        self.sign = v.get("turb_sign", 1)      # -1: the same turbulence mirrored
         k = (0.177 + 0.000823 * self.h)
         self.su = self.sw / k ** 0.4
         self.lu = self.h / k ** 1.2
@@ -45,6 +46,6 @@ class Wind:
         wn, we = self.mean(t)
         g = self.gust(t)
         frm = math.radians(self.v["wind_dir"])
-        wn += self.ug - g * math.cos(frm)
-        we += self.vg - g * math.sin(frm)
-        return wn, we, self.wg
+        wn += self.sign * self.ug - g * math.cos(frm)
+        we += self.sign * self.vg - g * math.sin(frm)
+        return wn, we, self.sign * self.wg

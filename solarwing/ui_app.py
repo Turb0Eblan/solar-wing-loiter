@@ -23,11 +23,12 @@ from . import sim  # noqa: E402
 from .view import make_view, SHORT  # noqa: E402
 from .ui_anim import AnimPage, option_menu  # noqa: E402
 from .ui_stab import StabPage  # noqa: E402
+from .ui_panels import PanelsPage  # noqa: E402
 
 STATE_FILE = os.path.join(os.path.expanduser("~"), ".solar_wing_state.json")
-PAGES = ("Animation", "Stabilisation", "Results", "Parameters", "Compare", "Report")
+PAGES = ("Animation", "Stabilisation", "Results", "Panels", "Parameters", "Compare", "Report")
 C60 = sim.C60
-PANEL_NAMES = ("purchased 4 x 0.55 W", "C60 wing (what-if)")
+PANEL_NAMES = ("purchased 4 x 0.55 W", "C60 strips (to buy)")
 
 
 def fmt(v):
@@ -113,6 +114,7 @@ class App:
             "Animation": AnimPage(self.body, self),
             "Stabilisation": StabPage(self.body, self),
             "Results": ResultsPage(self.body, self),
+            "Panels": PanelsPage(self.body, self),
             "Parameters": ParamPage(self.body, self),
             "Compare": ComparePage(self.body, self),
             "Report": ReportPage(self.body, self),
@@ -146,6 +148,7 @@ class App:
         b._sel_changed(a.scen_sel, a.ctrl_sel)
         new["Results"].sweep_data = old["Results"].sweep_data
         new["Report"].error = old["Report"].error
+        new["Panels"].take(old["Panels"])
         if self.busy:
             self.calc_btn.configure(state="disabled")
         elif self.res is not None:
@@ -314,7 +317,7 @@ class ResultsPage:
         a = ax[0, 0]
         pick = [("No solar parts", 1, INK2, "-"), ("Panels fitted, MPPT off", 1, GHOST, "--"),
                 ("Panels + P&O", 1, INK, ":"), ("Panels + HBWO", 1, SUN, "-"),
-                ("C60 wing (what-if) + HBWO", 1, ADAPT, "-")]
+                ("C60 strips (to buy) + HBWO", 1, ADAPT, "-")]
         for lab, ai, col, ls in pick:
             c = next((c for c in res["cases"] if c["label"] == lab and c["autopilot"] == AUTOPILOTS[ai]), None)
             if c:
@@ -404,11 +407,11 @@ class ResultsPage:
         hours = [h / 2 for h in range(12, 37)]
         for lab, mode, trk, panel in (("No solar parts", SOLAR_MODES[2], None, v["panel_set"]),
                                       ("Purchased panels + HBWO", SOLAR_MODES[0], TRACKERS[0], v["panel_set"]),
-                                      ("C60 wing + HBWO", SOLAR_MODES[0], TRACKERS[0], C60)):
+                                      ("C60 strips + HBWO", SOLAR_MODES[0], TRACKERS[0], C60)):
             fmode = SOLAR_MODES[2] if mode == SOLAR_MODES[2] else SOLAR_MODES[0]
             s = res["flights"][(panel, fmode, 1)][1]
             eta = s["eta_track"].get(trk, 0) if trk else 0
-            out[lab] = [sim.endurance(dict(v, t_start=h, panel_set=panel), mode, trk, s["p_load"], eta)["t_end"] / 60
+            out[lab] = [sim.endurance(dict(v, t_start=h, panel_set=panel), mode, trk, s["p_cruise"], eta)["t_end"] / 60
                         for h in hours]
         self.sweep_data = (hours, out)
         self.refresh()
@@ -617,7 +620,7 @@ class ComparePage:
             if ai == 1:
                 continue
             s1 = res["flights"][(panel, mode, 1)][1]
-            name = f"{'no solar parts' if mode == SOLAR_MODES[2] else ('C60 wing' if panel == C60 else 'purchased panels')}"
+            name = f"{'no solar parts' if mode == SOLAR_MODES[2] else ('C60 strips' if panel == C60 else 'purchased panels')}"
             for lab, ss in (("ArduPilot PID", s), ("PID + MFAC", s1)):
                 dt = "" if ss is s else f"{100 * (ss['tracking'] / s['tracking'] - 1):+.1f} %"
                 de = "" if ss is s else f"{100 * (ss['effort'] / s['effort'] - 1):+.1f} %"
@@ -693,7 +696,7 @@ class ReportPage:
             L.append(tf(key, **kw))
 
         def names(panel, mode):
-            return "no solar parts" if mode == SOLAR_MODES[2] else "C60 wing" if panel == C60 else "purchased panels"
+            return "no solar parts" if mode == SOLAR_MODES[2] else "C60 strips" if panel == C60 else "purchased panels"
         add("SOLAR FLYING WING · LOITER AROUND HOME · CALCULATION REPORT")
         L.append("=" * 72)
         add("\n1. Aircraft and mass budget")
@@ -735,13 +738,20 @@ class ReportPage:
         add("  HBWO start: X_op = ub + lb − X; X_ad = X_op if r < α; z ← μz(1−z); X = X_ad if r9 < β else lb+(ub−lb)z")
         for panel in (v["panel_set"], C60):
             s = res["flights"][(panel, SOLAR_MODES[0], 1)][1]
-            add("  {name}: available {p:.2f} W", name=tf("C60 wing" if panel == C60 else "purchased"), p=s["p_avail"])
+            add("  {name}: available {p:.2f} W", name=tf("C60 strips" if panel == C60 else "purchased"), p=s["p_avail"])
             for k, e in s["eta_track"].items():
                 add("     {name:<24} η = {eta:5.1f} %  searches {n}", name=tr(k), eta=100 * e, n=s["searches"].get(k, 0))
         add("\n6. Endurance (until the battery reserve)")
         for c in res["cases"]:
             add("  {name:<28} {trk:<5} {ap:<22} {t:6.1f} min   solar {e:.2f} Wh   load {p:.1f} W", name=tr(c["label"]),
                 trk=SHORT.get(c["tracker"], c["tracker"]), ap=c["autopilot"], t=c["t_end"] / 60, e=c["e_sun"], p=c["p_load"])
+        pr = self.app.pages["Panels"].res
+        if pr:
+            add("\nPanel choice: no solar parts {t:.1f} min, free wing area {a:.3f} m²", t=pr["base"] / 60, a=pr["area"])
+            for c in pr["rows"]:
+                add("  {name:<26} {n:>2} of {top:<2} pcs  {m:4.0f} g  sun {s:5.2f} W  {t:5.1f} min ({g:+5.1f})  {c:8.0f} KZT",
+                    name=tr(c["model"]["name"]), n=c["n"], top=c["top"], m=c["mass"], s=c["p_sun"], t=c["t"] / 60,
+                    g=c["gain"], c=c["cost"])
         sr = self.app.stab_res
         add("\n7. Pitch stabilisation: fuzzy pilot of the bachelor coursework (СРС1 ИСУТП)")
         if sr is None:

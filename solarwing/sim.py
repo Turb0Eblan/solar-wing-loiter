@@ -16,7 +16,7 @@ import numpy as np
 from . import sun, pv, mppt
 from .aircraft import Airframe, Prop, Battery, G
 from .autopilot import Autopilot
-from .params import (PANEL_PRESETS, SOLAR_MODES, TRACKERS, AUTOPILOTS, mass_budget, air_density)
+from .params import (PANEL_PRESETS, SOLAR_MODES, TRACKERS, AUTOPILOTS, mass_budget, air_density, preset)
 from .wind import Wind
 
 DT = 0.01
@@ -37,7 +37,7 @@ def trim(v, af, V):
 def panel_set(v, solar_mode):
     if solar_mode == SOLAR_MODES[2]:
         return None
-    return PANEL_PRESETS[v["panel_set"]]
+    return preset(v)
 
 
 def fly(v, adaptive, solar_mode, progress=None):
@@ -66,6 +66,8 @@ def fly(v, adaptive, solar_mode, progress=None):
     strg = pv.String(ps, bypass=v["bypass"] >= 0.5, tcv=v["t_coef_v"], tci=v["t_coef_i"]) if ps else None
     cfg = {k: v[k] for k in ("hb_pop", "hb_iter", "hb_alpha", "hb_beta", "hb_mu", "hb_z0", "hb_retrig",
                              "po_step", "pso_w")}
+    if strg and strg.boost:          # the hold step suits a 26 V array, a low-voltage one needs a finer step
+        cfg["po_step"] *= strg.n / strg.np * strg.panel.voc / 26.4
     trackers = {name: mppt.make(name, cfg, seed=11 + i) for i, name in enumerate(TRACKERS)} if strg else {}
     mppt_every = max(1, int(round(v["mppt_dt"] / DT)))
     harvest = {name: 0.0 for name in trackers}
@@ -169,12 +171,12 @@ def fly(v, adaptive, solar_mode, progress=None):
             el, az = sun.sun_position(v["day_of_year"], hour, v["site_lat"], v["site_lon"], v["utc_offset"])
             dni, dhi = sun.clear_sky(el, v["site_alt"] + v["alt_rel"])
             cloud = cloud_depth if (cloud_len > 0 and cloud_t <= t <= cloud_t + cloud_len) else 0.0
-            light, cosi, shade = sun.panel_light(dni, dhi, el, az, phi, theta, psi, strg.n, v["pod_h"], cloud)
+            light, cosi, shade = sun.panel_light(dni, dhi, el, az, phi, theta, psi, strg.n, v["pod_h"], cloud, strg.layout)
             tc = pv.cell_temp(v["t_air"], sum(light) / len(light), v["t_rise"])
             Vc, Ic = strg.curve(light, tc)
-            lo, hi = mppt.window(v_bat, float(Vc[0]), v["mppt_vmin"])
+            lo, hi = mppt.window(v_bat, float(Vc[0]), v["mppt_vmin"], strg.boost)
             Pc = Vc * Ic
-            ok = Vc >= lo
+            ok = (Vc >= lo) & (Vc <= hi + 1e-9)
             p_avail = float(Pc[ok].max()) if ok.any() else 0.0
             for name, tr in trackers.items():
                 x = tr.propose()
@@ -337,15 +339,15 @@ def endurance(v, solar_mode, tracker, p_load, eta_track, t_max_h=8.0, dt=2.0, se
                 ci += 1
             cloud = 0.8 if (ci < len(clouds) and clouds[ci][0] <= t <= clouds[ci][1]) else 0.0
             phi, psi = orbit_attitude(v, t + rng.random() * 30, v["v_cruise"], (wn, we))
-            light, _c, _s = sun.panel_light(dni, dhi, el, az, phi, theta, psi, strg.n, v["pod_h"], cloud)
+            light, _c, _s = sun.panel_light(dni, dhi, el, az, phi, theta, psi, strg.n, v["pod_h"], cloud, strg.layout)
             tc = pv.cell_temp(v["t_air"], sum(light) / len(light), v["t_rise"])
             Vc, Ic = strg.curve(light, tc)
-            lo = v_bat + v["mppt_vmin"]
+            lo, hi = mppt.window(v_bat, float(Vc[0]), v["mppt_vmin"], strg.boost)
             Pc = Vc * Ic
-            ok = Vc >= lo
+            ok = (Vc >= lo) & (Vc <= hi + 1e-9)
             p_av = float(Pc[ok].max()) if ok.any() else 0.0
             if charging:
-                p_sun = p_av * eta_track * v["mppt_eff"]
+                p_sun = p_av * eta_track * (ps.get("eff") or v["mppt_eff"])
         v_bat, _i = bat.step(p_load - p_sun, dt)
         ts.append(t); socs.append(bat.soc); psol.append(p_sun); pav.append(p_av); vbat.append(v_bat)
         if bat.soc <= reserve or v_bat < bat.v_cut:
@@ -370,11 +372,22 @@ CASES = [
     ("Panels + HBWO", SOLAR_MODES[0], "HBWO (beluga, hybrid)", 0, None),
     ("Panels + HBWO", SOLAR_MODES[0], "HBWO (beluga, hybrid)", 1, None),
 ]
-C60 = "Wing covered: 26 SunPower C60 quarter-cells (what-if)"
+C60 = "SunPower C60: 8 strips 125x42 mm + step-up MPPT (to buy)"
 CASES_WHATIF = [
-    ("C60 wing (what-if) + P&O", SOLAR_MODES[0], "P&O", 1, C60),
-    ("C60 wing (what-if) + HBWO", SOLAR_MODES[0], "HBWO (beluga, hybrid)", 1, C60),
+    ("C60 strips (to buy) + P&O", SOLAR_MODES[0], "P&O", 1, C60),
+    ("C60 strips (to buy) + HBWO", SOLAR_MODES[0], "HBWO (beluga, hybrid)", 1, C60),
 ]
+
+
+def cruise_power(v, adaptive, extra=0.0, pairs=3):
+    """Mean electrical load of the loiter, W, with `extra` grams on the wing without solar parts.
+
+    One 240 s window is not enough: its slow updraughts and downdraughts shift the mean by ±4 W. Every turbulence
+    record is flown twice, the second time mirrored, so the free lift cancels; a pair repeats within ±0.5 W.
+    """
+    p = [fly(dict(v, seed=int(v["seed"]) + k, turb_sign=sg, mass_extra=float(extra)), adaptive, SOLAR_MODES[2])[1]["p_load"]
+         for k in range(pairs) for sg in (1, -1)]
+    return sum(p) / len(p)
 
 
 def run_all(params, progress=None):
@@ -393,18 +406,24 @@ def run_all(params, progress=None):
 
         def prog(f, j=j):
             if progress:
-                progress((j + f) / (len(jobs) + 1), f"flight {j + 1}/{len(jobs)}")
+                progress(0.5 * (j + f) / len(jobs), f"flight {j + 1}/{len(jobs)}")
         arr, summ = fly(vv, ai == 1, mode, progress=prog)
         res["flights"][(panel, mode, ai)] = (arr, summ)
+    m0 = mass_budget(v, SOLAR_MODES[2])[1]
+    for j, (panel, mode, ai) in enumerate(jobs):
+        if progress:
+            progress(0.5 + 0.45 * j / len(jobs), "mean power over several wind records")
+        s = res["flights"][(panel, mode, ai)][1]
+        s["p_cruise"] = cruise_power(v, ai == 1, (s["mass"] - m0) * 1000)
     for label, mode, trk, ai, panel in CASES + CASES_WHATIF:
         panel = panel or v["panel_set"]
         vv = dict(v, panel_set=panel)
         fmode = SOLAR_MODES[2] if mode == SOLAR_MODES[2] else SOLAR_MODES[0]
         arr, summ = res["flights"][(panel, fmode, ai)]
         eta = summ["eta_track"].get(trk, 0.0) if trk else 0.0
-        end = endurance(vv, mode, trk, summ["p_load"], eta)
+        end = endurance(vv, mode, trk, summ["p_cruise"], eta)
         res["cases"].append(dict(label=label, mode=mode, tracker=trk or "-", autopilot=AUTOPILOTS[ai],
-                                 panel=panel, mass=summ["mass"], p_load=summ["p_load"], eta=eta,
+                                 panel=panel, mass=summ["mass"], p_load=summ["p_cruise"], eta=eta,
                                  t_end=end["t_end"], e_sun=end["e_sun"], end=end, summ=summ))
         if progress:
             progress(0.97, "endurance")
