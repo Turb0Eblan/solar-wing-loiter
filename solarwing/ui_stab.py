@@ -13,7 +13,8 @@ from tkinter import ttk
 
 import numpy as np
 
-from .ui_anim import AnimPage, SPEEDS, FRAME_MS, rot
+from .ui_anim import AnimPage, SPEEDS, FRAME_MS, rot, option_menu
+from .i18n import tr, exact
 from .tiles import TiledCanvas
 from .style import PAPER, INK, INK2, RULE, FAINT, SUN, ADAPT, GHOST, GOOD, BAD, SANS, MONO, mix
 from . import stab
@@ -62,28 +63,26 @@ class StabPage(AnimPage):
         self.frame = ttk.Frame(parent)
         bar = ttk.Frame(self.frame, padding=(6, 4))
         bar.pack(side="bottom", fill="x")
-        self.play_btn = ttk.Button(bar, text="Pause", width=7, command=self.toggle)
+        bar2 = ttk.Frame(self.frame, padding=(6, 4, 6, 0))
+        bar2.pack(side="bottom", fill="x")
+        self.play_btn = ttk.Button(bar, text=tr("Pause"), width=7, command=self.toggle)
         self.play_btn.pack(side="left")
-        ttk.Button(bar, text="Restart", command=self.restart).pack(side="left", padx=4)
-        ttk.Label(bar, text="Scenario").pack(side="left", padx=(10, 2))
-        self.scen_var = tk.StringVar(value=stab.SCENARIOS[0][0])
-        om = ttk.OptionMenu(bar, self.scen_var, self.scen_var.get(), *[s[0] for s in stab.SCENARIOS],
-                            command=lambda _v: self._sel_changed())
-        om.configure(width=30)
+        ttk.Button(bar, text=tr("Restart"), command=self.restart).pack(side="left", padx=4)
+        ttk.Label(bar2, text=tr("Scenario")).pack(side="left", padx=(0, 4))
+        self.scen_sel, self.ctrl_sel = stab.SCENARIOS[0][0], stab.CONTROLLERS[0]
+        om, self.scen_var = option_menu(bar2, [x[0] for x in stab.SCENARIOS], self.scen_sel,
+                                        lambda o: self._sel_changed(scen=o), 30)
         om.pack(side="left")
-        ttk.Label(bar, text="Shown").pack(side="left", padx=(10, 2))
-        self.ctrl_var = tk.StringVar(value=stab.CONTROLLERS[0])
-        om = ttk.OptionMenu(bar, self.ctrl_var, self.ctrl_var.get(), *stab.CONTROLLERS,
-                            command=lambda _v: self._sel_changed())
-        om.configure(width=24)
+        ttk.Label(bar2, text=tr("Shown")).pack(side="left", padx=(10, 2))
+        om, self.ctrl_var = option_menu(bar2, stab.CONTROLLERS, self.ctrl_sel, lambda o: self._sel_changed(ctrl=o), 24)
         om.pack(side="left")
-        ttk.Label(bar, text="Speed").pack(side="left", padx=(10, 2))
+        ttk.Label(bar, text=tr("Speed")).pack(side="left", padx=(10, 2))
         for sp in SPEEDS[:4]:
             ttk.Button(bar, text=f"{sp:g}×", width=4, command=lambda s=sp: self.set_speed(s)).pack(side="left")
         self.scale = ttk.Scale(bar, from_=0, to=30, orient="horizontal", command=self._scrub)
-        self.scale.pack(side="left", fill="x", expand=True, padx=8)
         self.t_lab = ttk.Label(bar, text="", width=16, font=(MONO, 11))
-        self.t_lab.pack(side="left")
+        self.t_lab.pack(side="right")
+        self.scale.pack(side="left", fill="x", expand=True, padx=8)
         self.cv = TiledCanvas(self.frame, rows=3, cols=4, background=PAPER)
         self.cv.pack(fill="both", expand=True)
         self.cv.bind("<Configure>", lambda e: self._later_rebuild())
@@ -101,7 +100,10 @@ class StabPage(AnimPage):
         self._cache = {}
 
     # ------------------------------------------------------------ data
-    def _sel_changed(self):
+    def _sel_changed(self, scen=None, ctrl=None):
+        self.scen_sel, self.ctrl_sel = scen or self.scen_sel, ctrl or self.ctrl_sel
+        self.scen_var.set(tr(self.scen_sel))
+        self.ctrl_var.set(tr(self.ctrl_sel))
         self._later_rebuild()
 
     def refresh(self):
@@ -123,6 +125,8 @@ class StabPage(AnimPage):
             th.start()
 
             def poll():
+                if not self.frame.winfo_exists():      # the window was rebuilt in the other language
+                    return
                 if th.is_alive():
                     self.cv.after(80, poll)
                     return
@@ -137,8 +141,8 @@ class StabPage(AnimPage):
     def _pick(self):
         if self.res is None:
             return None
-        si = [s[0] for s in stab.SCENARIOS].index(self.scen_var.get())
-        c = self.ctrl_var.get()
+        si = [s[0] for s in stab.SCENARIOS].index(self.scen_sel)
+        c = self.ctrl_sel
         return si, c
 
     def sample(self, a, t):
@@ -166,7 +170,7 @@ class StabPage(AnimPage):
         pick = self._pick()
         if pick is None:
             self.view = None
-            cv.create_text(w / 2, h / 2, text="Calculating the stabilisation runs…", fill=INK2, font=(SANS, 16))
+            cv.create_text(w / 2, h / 2, text=tr("Calculating the stabilisation runs…"), fill=INK2, font=(SANS, 16))
             return
         self.si, self.ctrl = pick
         self.scen = stab.SCENARIOS[self.si]
@@ -231,7 +235,7 @@ class StabPage(AnimPage):
         self.text(x0 + 68, y1 - 54, "- - body axis (θ)    → flight path (γ)", 10, fill=INK2)
         self.text(x0 + 68, y1 - 38, "γ: path to the horizon   α: path to body", 10, fill=INK2)
         others = [c for c in stab.CONTROLLERS if c != self.ctrl]
-        self.text(x0 + 68, y1 - 22, "ghosts: " + ", ".join(stab.SHORT_C[c] for c in others), 10, fill=INK2)
+        self.text(x0 + 68, y1 - 22, "ghosts: " + "; ".join(stab.SHORT_C[c] for c in others), 10, fill=INK2)
         self.ev_lab = self.text((x0 + x1) / 2, y0 + 20, "", 12, "middle", bold=True, fill=ADAPT)
 
     def _upd_side(self, s, t):
@@ -395,6 +399,7 @@ class StabPage(AnimPage):
             sub = f"{au['n_rules']} rules, {au['total'] - len(au['missing'])}/{au['total']} cases covered"
         self.frame_box(RUL, "2 · RULES FIRING", sub)
         self.rl = []
+        self._rl_off = False
         for k in range(6):
             y = y0 + 20 + k * 29
             t1 = self.text(x0, y, "", 9.5, mono=True)
@@ -406,9 +411,11 @@ class StabPage(AnimPage):
     def _upd_rules(self, s):
         x0, y0, x1, y1 = RUL
         if self.fis is None:
-            if not getattr(self, "_rl_off", False):
+            if not self._rl_off:
                 self.cfg(self.rl[0][0], text="no rules: ArduPilot FBWA holds")
                 self.cfg(self.rl[0][1], text=f"θ = trim {self.summ['alpha_trim']:.1f}° (stick centred)")
+                for _t1, _t2, bar, _w in self.rl:
+                    self.cfg(bar, state="hidden")
                 self._rl_off = True
             return
         fire = s["fire"] or []
@@ -491,7 +498,7 @@ class StabPage(AnimPage):
         self.g_gam = self._gauge(330, 662, r, -30, 30, 15, "PATH γ", "deg")
         self.g_alpha = self._gauge(500, 662, r, -10, 20, 5, "ANGLE OF ATTACK", "deg",
                                    marks=[(self.summ["alpha_stall"], "stall", ADAPT),
-                                          (self.summ["alpha_trim"], "trim", INK2)])
+                                          (self.summ["alpha_trim"], "", INK2)])
         self.g_spd = self._gauge(670, 662, r, 0, 20, 4, "AIRSPEED", "m/s", marks=[(12.0, "", INK2)])
         self.g_de = self._gauge(840, 662, r, -15, 15, 5, "ELEVATOR", "deg", col=ADAPT)
 
@@ -517,7 +524,7 @@ class StabPage(AnimPage):
                 self.cfg(lb, state="hidden")
         self.cfg(self.ai_val, text=f"θ {s['theta']:+.1f}°")
         self._gset(self.g_gam, s["gam"], f"{s['gam']:+.1f}°", f"vz {s['vz']:+.1f} m/s", cmd=0.0)
-        self._gset(self.g_alpha, s["alpha"], f"{s['alpha']:.1f}°", f"stall {self.summ['alpha_stall']:.1f}°")
+        self._gset(self.g_alpha, s["alpha"], f"{s['alpha']:.1f}°", f"stall {self.summ['alpha_stall']:.1f}° · trim {self.summ['alpha_trim']:.1f}°")
         self._gset(self.g_spd, s["V"], f"{s['V']:.1f}", "m/s")
         self._gset(self.g_de, -s["de"], f"{-s['de']:+.1f}°", f"q_dem {s['q_dem']:+.1f}°/s")
 
@@ -583,7 +590,7 @@ class StabPage(AnimPage):
         self._scrubbing = True
         self.scale.set(t)
         self._scrubbing = False
-        self.t_lab.configure(text=f"t = {t:5.1f} s  {self.speed:g}×")
+        self.t_lab.configure(text=tr(f"t = {t:5.1f} s  {self.speed:g}×"))
         k = int(t / 3) % 4
         cap, fx, note = FX[k]
         if self.fis is None:
@@ -595,7 +602,7 @@ class StabPage(AnimPage):
         elif k == 3:
             note = f"Δθ* = {s['u1']:+.2f}°   rate* = {s['u2']:+.2f}°/s   →  q_dem = {s['q_dem']:+.1f}°/s"
         self.cfg(self.fx_cap, text=cap)
-        self.cfg(self.fx, text=fx)
+        self.cfg(self.fx, exact, text=fx)
         self.cfg(self.fx_note, text=note)
         self._upd_side(s, t)
         self._upd_fuzz(s)

@@ -178,7 +178,7 @@ class View:
         for t0, lab in self.events:
             dur = 8.0 if "gust" in lab else 12.0 if "payload" in lab else self.v["cloud_len"] if lab == "cloud" else 10
             if t0 <= t <= t0 + dur:
-                return lab.upper()
+                return lab
         return ""
 
     def formula(self, s):

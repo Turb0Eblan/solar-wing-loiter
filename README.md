@@ -20,6 +20,9 @@ pip install -r requirements.txt      # numpy, matplotlib
 python main.py
 ```
 
+The interface is in **English or Russian**: the selector is in the top right corner (bottom right in the browser
+version), and the choice is remembered. Both versions use one dictionary, `solarwing/lang_ru.json`.
+
 On macOS you can double-click `Start Solar Wing.command` instead. The first start creates its own Python environment.
 
 `web/index.html` is a stand-alone browser version of the animation that needs no Python. It contains the default run.
@@ -134,6 +137,7 @@ solarwing/fuzzy.py         Mamdani inference that reads MATLAB .fis files
 solarwing/stab.py          fuzzy pilot: corrected rule base, vertical-plane flights
 data/PlaneFuzzy_*.fis      the coursework file as submitted and the corrected one
 solarwing/ui_*.py, view.py the Tk interface
+solarwing/i18n.py, lang_ru.json  interface language (English / Russian)
 tools/tune_mfac.py         grid tuning of MFAC ρ, λ
 tools/export_web.py        builds web/index.html
 ```

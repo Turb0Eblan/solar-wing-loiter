@@ -15,6 +15,7 @@ from solarwing.params import Params, SOLAR_MODES, TRACKERS, AUTOPILOTS, PANEL_PR
 from solarwing import sim  # noqa: E402
 from solarwing.pv import String  # noqa: E402
 from solarwing.aircraft import G  # noqa: E402
+from solarwing.i18n import RU  # noqa: E402
 
 STEP = 2          # 10 Hz log -> 5 Hz in the file
 FIELDS = ["t", "N", "E", "h", "V", "phi", "phi_c", "psi", "thr", "da", "de", "p_load", "p_motor", "i_motor", "rpm",
@@ -82,6 +83,7 @@ def main():
         html = f.read()
     blob = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
     html = html.replace("/*DATA*/null", blob)
+    html = html.replace("/*RU*/{}", json.dumps(RU["ui"], separators=(",", ":"), ensure_ascii=False))
     out = os.path.join(ROOT, "web", "index.html")
     with open(out, "w", encoding="utf-8") as f:
         f.write(html)

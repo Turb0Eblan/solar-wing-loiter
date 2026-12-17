@@ -11,10 +11,11 @@
   #bar { position:fixed; left:0; right:0; bottom:0; height:38px; display:flex; align-items:center; gap:8px;
     padding:0 12px; border-top:1px solid var(--rule); background:var(--paper); }
   #bar label { color:var(--ink2); }
+  #bar label, #speeds { white-space:nowrap; }
   #bar select, #bar button { font:12px Helvetica, Arial, sans-serif; background:var(--paper); color:var(--ink);
     border:1px solid var(--ink2); border-radius:0; padding:3px 6px; }
   #bar button.on { background:var(--ink); color:var(--paper); }
-  #bar input[type=range] { flex:1; accent-color:var(--ink); }
+  #bar input[type=range] { flex:1; min-width:60px; accent-color:var(--ink); }
   #tlab { font:12px Menlo, monospace; min-width:120px; text-align:right; }
   canvas { display:block; }
 </style>
@@ -22,17 +23,38 @@
 <body>
 <canvas id="cv"></canvas>
 <div id="bar">
-  <button id="play">Pause</button>
-  <label>Solar</label><select id="mode"></select>
-  <label>Panels</label><select id="panel"><option value="bought">purchased 4 × 0.55 W</option><option value="c60">C60 wing (what-if)</option></select>
-  <label>MPPT</label><select id="tracker"></select>
-  <label>Autopilot</label><select id="ap"></select>
+  <button id="play"></button>
+  <label data-t="Solar"></label><select id="mode"></select>
+  <label data-t="Panels"></label><select id="panel"><option value="bought" data-t="purchased 4 × 0.55 W"></option><option value="c60" data-t="C60 wing (what-if)"></option></select>
+  <label data-t="MPPT"></label><select id="tracker"></select>
+  <label data-t="Autopilot"></label><select id="ap"></select>
   <span id="speeds"></span>
   <input id="scrub" type="range" min="0" max="240" step="0.1" value="0">
   <span id="tlab"></span>
+  <select id="lang" aria-label="Language / Язык"><option value="en">English</option><option value="ru">Русский</option></select>
 </div>
 <script>
 const D = /*DATA*/null;
+const RU = /*RU*/{};
+// ---------------------------------------------------------------- language (same dictionary and rules as solarwing/i18n.py)
+let lang = "en", trCache = new Map();
+const RXS = Object.keys(RU).filter(k=>/\{s?\}/.test(k)).map(k=>({ joined:k.includes(" · "), n:k.replace(/\{s?\}/g,"").length,
+  rx:new RegExp("^"+k.split(/(\{s?\})/).map(p=>p==="{}"?"(\\s*[+\\-−]?\\d[\\d.,:]*)":p==="{s}"?"(.+?)":p.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join("")+"$"),
+  out:RU[k].split(/\{s?\}/) })).sort((a,b)=>b.n-a.n);
+function tr(s) {
+  if (lang==="en" || !s) return s;
+  if (!trCache.has(s)) { if (trCache.size>8000) trCache.clear(); trCache.set(s, ru(s)); }
+  return trCache.get(s);
+}
+function ru(s) {
+  if (Object.hasOwn(RU,s)) return RU[s];
+  if (s.includes("\n")) return s.split("\n").map(p=>p&&ru(p)).join("\n");
+  if (!/[A-Za-z]/.test(s)) return s;
+  const join = s.includes(" · ");
+  for (const {rx,out,joined} of RXS) { if (joined!==join) continue; const m=rx.exec(s); if (m) return out[0]+m.slice(1).map((g,i)=>ru(g)+out[i+1]).join(""); }
+  if (join) return s.split(/(\s+·\s+)/).map((p,i)=>i%2||!p?p:ru(p)).join("");
+  return s;
+}
 const C = { paper:"#fbfaf7", ink:"#141414", ink2:"#666359", rule:"#d8d4ca", faint:"#ece9e1", sun:"#b7791f",
             adapt:"#b0372b", ghost:"#9c988d" };
 const SHORT = {"HBWO (beluga, hybrid)":"HBWO","BWO (beluga, plain)":"BWO","PSO":"PSO","P&O":"P&O"};
@@ -61,8 +83,8 @@ let streaks=[]; { let s=3; const rnd=()=>{ s=(s*16807)%2147483647; return s/2147
   for (let i=0;i<26;i++) streaks.push([ORB[0]+10+rnd()*(ORB[2]-ORB[0]-20), ORB[1]+20+rnd()*(ORB[3]-ORB[1]-30)]); }
 
 // ---------------------------------------------------------------- UI
-function fill(id, arr, val, lab) { const s=document.getElementById(id); s.innerHTML="";
-  arr.forEach((a,i)=>{ const o=document.createElement("option"); o.value=val?val(a,i):a; o.textContent=lab?lab(a):a; s.appendChild(o); }); }
+function fill(id, arr, val) { const s=document.getElementById(id); s.innerHTML="";
+  arr.forEach((a,i)=>{ const o=document.createElement("option"); o.value=val?val(a,i):a; o.dataset.t=a; s.appendChild(o); }); }
 fill("mode", D.modes); fill("tracker", D.trackers); fill("ap", D.autopilots, (a,i)=>i);
 document.getElementById("ap").value = "1";
 ["mode","panel","tracker","ap"].forEach(id=>document.getElementById(id).addEventListener("change", e=>{
@@ -71,7 +93,15 @@ const sp = document.getElementById("speeds");
 [0.5,1,2,4,8,16].forEach(x=>{ const b=document.createElement("button"); b.textContent=x+"×"; b.onclick=()=>{speed=x; marks();}; b.dataset.s=x; sp.appendChild(b); });
 function marks(){ sp.querySelectorAll("button").forEach(b=>b.classList.toggle("on", +b.dataset.s===speed)); }
 marks();
-document.getElementById("play").onclick = ()=>{ playing=!playing; document.getElementById("play").textContent=playing?"Pause":"Play"; };
+document.getElementById("play").onclick = ()=>{ playing=!playing; setLang(lang); };
+function setLang(l) {
+  lang = l==="ru" ? "ru" : "en"; trCache.clear();
+  document.documentElement.lang = lang; document.title = tr("Solar flying wing · loiter around home");
+  document.querySelectorAll("[data-t]").forEach(e=>{ e.textContent=tr(e.dataset.t); });
+  document.getElementById("play").textContent = tr(playing?"Pause":"Play"); document.getElementById("lang").value = lang;
+}
+document.getElementById("lang").onchange = e=>{ setLang(e.target.value); try { localStorage.setItem("solarwing_lang", lang); } catch (_) {} };
+{ let l = new URLSearchParams(location.search).get("lang"); try { l = l || localStorage.getItem("solarwing_lang"); } catch (_) {} setLang(l); }
 document.getElementById("scrub").addEventListener("input", e=>{ t=+e.target.value; });
 window.addEventListener("keydown", e=>{ if (e.code==="Space") { e.preventDefault(); document.getElementById("play").click(); }});
 
@@ -146,7 +176,7 @@ const MONO="Menlo, Consolas, monospace", SERIF="'Times New Roman', Times, serif"
 function text(x,y,s,size=13,anchor="start",o={}) {
   font(size, o.bold?"bold":"normal", o.mono?MONO:o.serif?SERIF:"Helvetica, Arial, sans-serif", o.italic?"italic":"normal");
   ctx.fillStyle=o.fill||C.ink; ctx.textAlign=anchor==="middle"?"center":anchor==="end"?"right":"left"; ctx.textBaseline="middle";
-  String(s).split("\n").forEach((l,i)=>ctx.fillText(l, X(x), Y(y+i*size*1.15)));
+  (o.serif ? (lang==="ru" && RU[s]) || s : tr(String(s))).split("\n").forEach((l,i)=>ctx.fillText(l, X(x), Y(y+i*size*1.15)));
 }
 function path(pts){ ctx.beginPath(); pts.forEach((p,i)=> i?ctx.lineTo(X(p[0]),Y(p[1])):ctx.moveTo(X(p[0]),Y(p[1]))); }
 function line(pts, col=C.ink, w=1.4, dash=null, off=0) { path(pts); ctx.strokeStyle=col; ctx.lineWidth=Math.max(1,w*S);
@@ -205,7 +235,7 @@ function orbit(s,dt){
   poly(rot(shape,s.psi,px,py), C.paper, C.ink, 1.6);
   if (view.adaptive && s.mf) oval(px,py,19,19,null,C.adapt,1.4);
   const evn = view.ev.find(([t0,lab,dur])=>t0<=s.t && s.t<=t0+dur);
-  if (evn) text(cx,y1-18,evn[1].toUpperCase(),12,"middle",{bold:true,fill:C.adapt});
+  if (evn) text(cx,y1-18,tr(evn[1]).toUpperCase(),12,"middle",{bold:true,fill:C.adapt});
   text(x0+14,y1-62,`- - ${view.ghShort} (same wind)`,10.5,"start",{fill:C.ghost});
   text(x0+14,y1-46,`— ${view.apShort}${view.adaptive?"  (ring: MFAC working)":""}`,10.5);
   text(x1-14,y1-14,`radial error ${s.xtrack>=0?"+":""}${s.xtrack.toFixed(1)} m`,11,"end",{mono:true});
@@ -356,7 +386,7 @@ function frame(now){
   ctx.fillStyle=C.paper; ctx.fillRect(0,0,cv.width,cv.height);
   header(s); orbit(s, playing?dt:0); wing(s, playing?dt:0); pv(s); mfac(s); gauges(s); endurance(); chart(s);
   text(800,893,"Model: MR1 (HBWO MPPT, Kothapalli & Sundar Rajan 2025) + MR2 (ArduPilot + MFAC, Baldi et al.) on the purchase-list aircraft · ArduPlane 4.6 L1 / TECS / rate loops · estimates marked in the app's Parameters",9.5,"middle",{fill:C.ink2});
-  document.getElementById("scrub").value=t; document.getElementById("tlab").textContent=`t = ${t.toFixed(1)} s  ${speed}×`;
+  document.getElementById("scrub").value=t; document.getElementById("tlab").textContent=tr(`t = ${t.toFixed(1)} s  ${speed}×`);
   requestAnimationFrame(frame);
 }
 resize(); build(); requestAnimationFrame(frame);

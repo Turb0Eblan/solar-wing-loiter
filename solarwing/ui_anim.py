@@ -10,6 +10,7 @@ import tkinter.font as tkfont
 from tkinter import ttk
 
 from .tiles import TiledCanvas
+from .i18n import tr, exact
 from .style import PAPER, INK, INK2, RULE, FAINT, SUN, ADAPT, GHOST, SANS, MONO, SERIF, mix
 from .sun import panel_layout
 
@@ -42,16 +43,28 @@ def fmt_min(s):
     return f"{s / 60:.0f} min" if s >= 600 else f"{s / 60:.1f} min"
 
 
+def option_menu(parent, options, value, command, width=None):
+    """Option menu that shows translated names and reports the original ones. Returns (menu, variable)."""
+    var = tk.StringVar(value=tr(value))
+    om = ttk.OptionMenu(parent, var, var.get())
+    om["menu"].delete(0, "end")
+    for o in options:
+        om["menu"].add_radiobutton(label=tr(o), variable=var, value=tr(o), command=lambda o=o: command(o))
+    if width:
+        om.configure(width=width)
+    return om, var
+
+
 class AnimPage:
     def __init__(self, parent, app):
         self.app = app
         self.frame = ttk.Frame(parent)
         bar = ttk.Frame(self.frame, padding=(6, 4))
         bar.pack(side="bottom", fill="x")
-        self.play_btn = ttk.Button(bar, text="Pause", width=7, command=self.toggle)
+        self.play_btn = ttk.Button(bar, text=tr("Pause"), width=7, command=self.toggle)
         self.play_btn.pack(side="left")
-        ttk.Button(bar, text="Restart", command=self.restart).pack(side="left", padx=4)
-        ttk.Label(bar, text="Speed").pack(side="left", padx=(12, 2))
+        ttk.Button(bar, text=tr("Restart"), command=self.restart).pack(side="left", padx=4)
+        ttk.Label(bar, text=tr("Speed")).pack(side="left", padx=(12, 2))
         for sp in SPEEDS:
             ttk.Button(bar, text=f"{sp:g}×", width=4, command=lambda s=sp: self.set_speed(s)).pack(side="left")
         self.scale = ttk.Scale(bar, from_=0, to=240, orient="horizontal", command=self._scrub)
@@ -80,7 +93,7 @@ class AnimPage:
 
     def toggle(self):
         self.playing = not self.playing
-        self.play_btn.configure(text="Pause" if self.playing else "Play")
+        self.play_btn.configure(text=tr("Pause" if self.playing else "Play"))
 
     def restart(self):
         self.t = 0.0
@@ -101,6 +114,9 @@ class AnimPage:
         if self._job is not None:
             self.cv.after_cancel(self._job)
             self._job = None
+        if self._rb is not None:
+            self.cv.after_cancel(self._rb)
+            self._rb = None
 
     def result_changed(self):
         self._later_rebuild()
@@ -133,7 +149,7 @@ class AnimPage:
     def text(self, x, y, s, size=13, anchor="start", mono=False, bold=False, fill=INK, serif=False, italic=False):
         fam = SERIF if serif else MONO if mono else SANS
         f = self.font(size, "bold" if bold else "normal", fam, "italic" if italic else "roman")
-        return self.cv.create_text(self.X(x), self.Y(y), text=s, anchor=ANCHOR[anchor], font=f, fill=fill)
+        return self.cv.create_text(self.X(x), self.Y(y), text=tr(s), anchor=ANCHOR[anchor], font=f, fill=fill)
 
     def line(self, pts, fill=INK, width=1.4, dash=None, arrow=None):
         kw = dict(fill=fill, width=max(1, width * self.s), capstyle="round", joinstyle="round")
@@ -161,11 +177,13 @@ class AnimPage:
         return self.cv.create_polygon(*self.P(pts), fill=fill, outline=outline,
                                       width=max(1, width * self.s) if outline else 0)
 
-    def cfg(self, item, **kw):
+    def cfg(self, item, translate=tr, **kw):
         key = (item, tuple(sorted(kw.items())))
         if self._cache.get(item) == key:
             return
         self._cache[item] = key
+        if "text" in kw:
+            kw["text"] = translate(kw["text"])
         self.cv.itemconfigure(item, **kw)
 
     def xy(self, item, pts):
@@ -208,7 +226,7 @@ class AnimPage:
         self.ox, self.oy = (w - 1600 * self.s) / 2, (h - 900 * self.s) / 2
         self.view = self.app.view()
         if self.view is None:
-            cv.create_text(w / 2, h / 2, text="Calculating…", fill=INK2, font=(SANS, 16))
+            cv.create_text(w / 2, h / 2, text=tr("Calculating…"), fill=INK2, font=(SANS, 16))
             return
         V = self.view
         self.T = float(V.a["t"][-1])
@@ -625,7 +643,7 @@ class AnimPage:
         self._scrubbing = True
         self.scale.set(t)
         self._scrubbing = False
-        self.t_lab.configure(text=f"t = {t:6.1f} s  {self.speed:g}×")
+        self.t_lab.configure(text=tr(f"t = {t:6.1f} s  {self.speed:g}×"))
         self._upd_header(s)
         self._upd_orbit(s, t, dt)
         self._upd_wing(s, dt)
@@ -648,7 +666,7 @@ class AnimPage:
         V = self.view
         key, cap, fx, note = V.formula(s)
         self.cfg(self.fx_cap, text=cap)
-        self.cfg(self.fx, text=fx)
+        self.cfg(self.fx, exact, text=fx)
         self.cfg(self.fx_note, text=note)
 
     def _upd_orbit(self, s, t, dt):
@@ -705,7 +723,7 @@ class AnimPage:
             self.xy(self.sun_txt, [(sx, sy + 18)])
             self.cfg(self.sun_txt, text=f"sun {math.degrees(el):.0f}°")
         # events and legends
-        self.cfg(self.event_txt, text=V.event_now(t))
+        self.cfg(self.event_txt, text=tr(V.event_now(t)).upper())
         self.cfg(self.legend_ap, text=f"— {V.ap_short}" + ("  (ring: MFAC working)" if V.adaptive else ""))
         self.cfg(self.legend_gh, text=f"- - {V.ghost_short} (same wind)")
         self.cfg(self.xt_txt, text=f"radial error {s['xtrack']:+.1f} m")

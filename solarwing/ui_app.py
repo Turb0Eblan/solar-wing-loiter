@@ -1,5 +1,6 @@
 """Main window: pages on top, case selection, Calculate at the bottom."""
 import csv
+import gc
 import json
 import math
 import os
@@ -13,18 +14,20 @@ matplotlib.use("TkAgg")
 from matplotlib.figure import Figure  # noqa: E402
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk  # noqa: E402
 
-from . import style  # noqa: E402,F401
+from . import style, i18n  # noqa: E402,F401
+from .i18n import tr, tf  # noqa: E402
 from .style import INK, INK2, SUN, ADAPT, GHOST, GOOD, BAD, MONO, PAPER  # noqa: E402
 from .params import (Params, PARTS, CHARGER, PANEL_PRESETS, TRACKERS, AUTOPILOTS, SOLAR_MODES,  # noqa: E402
                      NOTE_NO_RUDDER, mass_budget)
 from . import sim  # noqa: E402
 from .view import make_view, SHORT  # noqa: E402
-from .ui_anim import AnimPage  # noqa: E402
+from .ui_anim import AnimPage, option_menu  # noqa: E402
 from .ui_stab import StabPage  # noqa: E402
 
 STATE_FILE = os.path.join(os.path.expanduser("~"), ".solar_wing_state.json")
 PAGES = ("Animation", "Stabilisation", "Results", "Parameters", "Compare", "Report")
 C60 = sim.C60
+PANEL_NAMES = ("purchased 4 x 0.55 W", "C60 wing (what-if)")
 
 
 def fmt(v):
@@ -47,7 +50,6 @@ def fmt(v):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("solar-wing-loiter · HBWO MPPT + adaptive ArduPilot on a solar flying wing")
         root.geometry("1440x900")
         root.minsize(1100, 680)
         self.params = Params()
@@ -56,33 +58,45 @@ class App:
         self.stab_res = None
         self.busy = False
         self._load_state()
-
         ttk.Style().configure("Treeview", rowheight=21)
+        root.bind("<space>", self._space)
+        root.bind("<bracketleft>", lambda e: self._speed(e, -1))
+        root.bind("<bracketright>", lambda e: self._speed(e, 1))
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self._build()
+        self.show("Animation")
+        self.calculate()
+
+    def _build(self):
+        """Everything in the window, in the current language."""
+        root = self.root
+        root.title(tr("solar-wing-loiter · HBWO MPPT + adaptive ArduPilot on a solar flying wing"))
         top = ttk.Frame(root, padding=(6, 6, 6, 2))
         top.pack(side="top", fill="x")
         for name in PAGES:
-            ttk.Button(top, text=name, command=lambda n=name: self.show(n)).pack(side="left", padx=(0, 2))
+            ttk.Button(top, text=tr(name), command=lambda n=name: self.show(n)).pack(side="left", padx=(0, 2))
+        self.lang_var = tk.StringVar(value=i18n.LANGS[i18n.lang])
+        ttk.OptionMenu(top, self.lang_var, self.lang_var.get(), *i18n.LANGS.values(),
+                       command=lambda n: root.after(50, self._pick_lang, n)).pack(side="right")
+        ttk.Label(top, text=tr("Language:")).pack(side="right", padx=(0, 3))
         row2 = ttk.Frame(root, padding=(6, 0, 6, 4))
         row2.pack(side="top", fill="x")
         top = row2
         self.vars = {}
 
         def menu(label, key, options, width=None):
-            ttk.Label(top, text=label).pack(side="left")
-            var = tk.StringVar(value=self._sel_label(key))
-            om = ttk.OptionMenu(top, var, var.get(), *options, command=lambda val, k=key: self.change_sel(k, val))
-            if width:
-                om.configure(width=width)
+            ttk.Label(top, text=tr(label)).pack(side="left")
+            om, var = option_menu(top, options, self._sel_label(key), lambda val, k=key: self.change_sel(k, val), width)
             om.pack(side="left", padx=(3, 10))
             self.vars[key] = var
         menu("Solar:", "mode", SOLAR_MODES, 20)
-        menu("Panels:", "panel", ["purchased 4 x 0.55 W", "C60 wing (what-if)"], 17)
+        menu("Panels:", "panel", PANEL_NAMES, 17)
         menu("MPPT:", "tracker", TRACKERS, 17)
         menu("Autopilot:", "ap", AUTOPILOTS, 17)
 
         bot = ttk.Frame(root, padding=(6, 2, 6, 6))
         bot.pack(side="bottom", fill="x")
-        self.calc_btn = ttk.Button(bot, text="Calculate", command=self.calculate)
+        self.calc_btn = ttk.Button(bot, text=tr("Calculate"), command=self.calculate)
         self.calc_btn.pack(side="right")
         self.prog = ttk.Progressbar(bot, length=160, mode="determinate", maximum=1.0)
         self.prog.pack(side="right", padx=8)
@@ -104,19 +118,50 @@ class App:
             "Report": ReportPage(self.body, self),
         }
         self.page = None
-        root.bind("<space>", self._space)
-        root.bind("<bracketleft>", lambda e: self._speed(e, -1))
-        root.bind("<bracketright>", lambda e: self._speed(e, 1))
-        root.protocol("WM_DELETE_WINDOW", self.on_close)
-        self.show("Animation")
-        self.calculate()
+
+    # ------------------------------------------------------------ language
+    def _pick_lang(self, name):
+        self.set_lang(next(k for k, n in i18n.LANGS.items() if n == name))
+
+    def set_lang(self, code):
+        """Rebuild the window in the other language; results, choices and the animation time stay."""
+        if code == i18n.lang:
+            return
+        i18n.set_lang(code)
+        old, page = self.pages, self.page
+        for p in old.values():
+            if hasattr(p, "hide"):
+                p.hide()
+        for w in self.root.winfo_children():
+            w.destroy()
+        self._build()
+        new = self.pages
+        for n in ("Animation", "Stabilisation"):
+            for k in ("t", "speed", "playing"):
+                setattr(new[n], k, getattr(old[n], k))
+            new[n].play_btn.configure(text=tr("Pause" if new[n].playing else "Play"))
+        a, b = old["Stabilisation"], new["Stabilisation"]
+        if not a.busy:
+            b.res, b.res_key = a.res, a.res_key
+        b._sel_changed(a.scen_sel, a.ctrl_sel)
+        new["Results"].sweep_data = old["Results"].sweep_data
+        new["Report"].error = old["Report"].error
+        if self.busy:
+            self.calc_btn.configure(state="disabled")
+        elif self.res is not None:
+            self._done_status()
+        self.update_note()
+        self._save_state()
+        self.show(page or "Animation")
+        del old, a, p
+        gc.collect()               # old Tk variables must be freed here, not in the calculation thread
 
     # ------------------------------------------------------------ selection
     def _sel_label(self, key):
         if key == "ap":
             return AUTOPILOTS[self.sel["ap"]]
         if key == "panel":
-            return "C60 wing (what-if)" if self.sel["panel"] == C60 else "purchased 4 x 0.55 W"
+            return PANEL_NAMES[self.sel["panel"] == C60]
         return self.sel[key]
 
     def change_sel(self, key, val):
@@ -138,9 +183,9 @@ class App:
 
     def update_note(self):
         v = self.params.values()
-        self.note.configure(text=f"{v['loiter_rad']:.0f} m loiter at {v['alt_rel']:.0f} m · wind {v['wind_speed']:.0f} m/s · "
+        self.note.configure(text=tr(f"{v['loiter_rad']:.0f} m loiter at {v['alt_rel']:.0f} m · wind {v['wind_speed']:.0f} m/s · "
                                  f"take-off {v['t_start']:.1f} h · day {v['day_of_year']} · "
-                                 f"space = play/pause, [ ] = speed")
+                                 f"space = play/pause, [ ] = speed"))
 
     # ------------------------------------------------------------ pages
     def show(self, name):
@@ -171,7 +216,7 @@ class App:
             return
         self.busy = True
         self.calc_btn.configure(state="disabled")
-        self.status.configure(text="calculating…")
+        self.status.configure(text=tr("calculating…"))
         params = self.params.copy()
         box = {}
 
@@ -189,7 +234,7 @@ class App:
         def poll():
             if "p" in box:
                 self.prog["value"] = box["p"][0]
-                self.status.configure(text=box["p"][1])
+                self.status.configure(text=tr(box["p"][1]))
             if th.is_alive():
                 self.root.after(80, poll)
                 return
@@ -197,16 +242,19 @@ class App:
             self.calc_btn.configure(state="normal")
             self.prog["value"] = 0
             if "err" in box:
-                self.status.configure(text="error, see the Report page")
+                self.status.configure(text=tr("error, see the Report page"))
                 self.pages["Report"].error = box["err"]
-                messagebox.showerror("Calculation failed", box["err"][-800:])
+                messagebox.showerror(tr("Calculation failed"), box["err"][-800:])
                 return
             self.res = box["res"]
-            best = max(self.res["cases"], key=lambda c: c["t_end"])
-            self.status.configure(text=f"done · longest flight {best['t_end'] / 60:.0f} min ({best['label']})")
+            self._done_status()
             self.update_note()
             self.refresh_page()
         poll()
+
+    def _done_status(self):
+        best = max(self.res["cases"], key=lambda c: c["t_end"])
+        self.status.configure(text=tr(f"done · longest flight {best['t_end'] / 60:.0f} min ({best['label']})"))
 
     # ------------------------------------------------------------ state
     def _load_state(self):
@@ -214,6 +262,7 @@ class App:
             with open(STATE_FILE, encoding="utf-8") as f:
                 d = json.load(f)
             self.params.load_values(d.get("params", {}))
+            i18n.set_lang(d.get("lang", "en"))
             s = d.get("sel", {})
             for k in self.sel:
                 if k in s:
@@ -221,12 +270,15 @@ class App:
         except (OSError, ValueError):
             pass
 
-    def on_close(self):
+    def _save_state(self):
         try:
             with open(STATE_FILE, "w", encoding="utf-8") as f:
-                json.dump({"params": self.params.values(), "sel": self.sel}, f, indent=1)
+                json.dump({"params": self.params.values(), "sel": self.sel, "lang": i18n.lang}, f, indent=1)
         except OSError:
             pass
+
+    def on_close(self):
+        self._save_state()
         self.root.destroy()
 
 
@@ -237,7 +289,7 @@ class ResultsPage:
         self.frame = ttk.Frame(parent)
         bar = ttk.Frame(self.frame, padding=(6, 4))
         bar.pack(side="top", fill="x")
-        ttk.Button(bar, text="Flight time vs take-off hour", command=self.sweep).pack(side="left")
+        ttk.Button(bar, text=tr("Flight time vs take-off hour"), command=self.sweep).pack(side="left")
         self.info = ttk.Label(bar, text="", foreground=INK2)
         self.info.pack(side="left", padx=12)
         self.fig = Figure(figsize=(12, 7.4))
@@ -257,7 +309,7 @@ class ResultsPage:
         v = res["values"]
         sel = self.app.sel
         ax = self.fig.subplots(2, 3)
-        self.fig.subplots_adjust(left=0.06, right=0.98, top=0.93, bottom=0.08, wspace=0.28, hspace=0.42)
+        self.fig.subplots_adjust(left=0.06, right=0.98, top=0.93, bottom=0.08, wspace=0.5 if i18n.lang == "ru" else 0.28, hspace=0.42)
         # (a) battery over the whole flight
         a = ax[0, 0]
         pick = [("No solar parts", 1, INK2, "-"), ("Panels fitted, MPPT off", 1, GHOST, "--"),
@@ -268,16 +320,16 @@ class ResultsPage:
             if c:
                 e = c["end"]
                 a.plot(e["t"] / 60, 100 * e["soc"], color=col, ls=ls, lw=1.6,
-                       label=f"{lab}  {c['t_end'] / 60:.1f} min")
+                       label=tr(f"{lab}  {c['t_end'] / 60:.1f} min"))
         a.axhline(v["reserve"], color=ADAPT, lw=0.8, ls="--")
-        a.set_title("Battery during the whole loiter (PID + MFAC)", fontsize=9.5, loc="left")
-        a.set_xlabel("time, min")
-        a.set_ylabel("state of charge, %")
+        a.set_title(tr("Battery during the whole loiter (PID + MFAC)"), fontsize=9.5, loc="left")
+        a.set_xlabel(tr("time, min"))
+        a.set_ylabel(tr("state of charge, %"))
         a.legend(fontsize=7.5, loc="upper right")
         # (b) flight time of every case
         a = ax[0, 1]
         cs = res["cases"]
-        labels = [f"{c['label']} · {'MFAC' if 'MFAC' in c['autopilot'] else 'PID'}" for c in cs]
+        labels = [tr(f"{c['label'].replace(' (what-if)', '')} · {'MFAC' if 'MFAC' in c['autopilot'] else 'PID'}") for c in cs]
         times = [c["t_end"] / 60 for c in cs]
         base = next(c["t_end"] for c in cs if c["label"] == "No solar parts" and "MFAC" in c["autopilot"]) / 60
         cols = [SUN if "Panels +" in c["label"] else ADAPT if "C60" in c["label"] else GHOST for c in cs]
@@ -289,8 +341,8 @@ class ResultsPage:
         a.set_yticklabels(labels, fontsize=7)
         a.invert_yaxis()
         a.axvline(base, color=INK2, lw=0.8, ls="--")
-        a.set_xlabel("flight time to the reserve, min")
-        a.set_title("Flight time (difference to no solar parts)", fontsize=9.5, loc="left")
+        a.set_xlabel(tr("flight time to the reserve, min"))
+        a.set_title(tr("Flight time (difference to no solar parts)"), fontsize=9.5, loc="left")
         a.set_xlim(0, max(times) * 1.25)
         # (c) track PID vs MFAC
         panel = v["panel_set"]
@@ -305,9 +357,9 @@ class ResultsPage:
         a.plot(f0["E"], f0["N"], color=GHOST, lw=0.9, label="ArduPilot PID")
         a.plot(f1["E"], f1["N"], color=ADAPT, lw=1.0, label="PID + MFAC")
         a.set_aspect("equal")
-        a.set_title("Loiter track, detailed window", fontsize=9.5, loc="left")
-        a.set_xlabel("east, m")
-        a.set_ylabel("north, m")
+        a.set_title(tr("Loiter track, detailed window"), fontsize=9.5, loc="left")
+        a.set_xlabel(tr("east, m"))
+        a.set_ylabel(tr("north, m"))
         a.legend(fontsize=7.5)
         # (d) altitude, (e) airspeed
         for a, key, lab, ref in ((ax[1, 0], "h", "altitude, m", v["alt_rel"]),
@@ -318,29 +370,29 @@ class ResultsPage:
             for t0, txt in ((v["gust_t"], "gust"), (v["mass_t"], f"{v['mass_dm']:+.0f} g"), (v["cloud_t"], "cloud")):
                 if 0 < t0 < f0["t"][-1]:
                     a.axvline(t0, color=ADAPT, lw=0.6, ls=":")
-                    a.text(t0, a.get_ylim()[1], txt, fontsize=7, color=ADAPT, va="top")
-            a.set_xlabel("time, s")
-            a.set_title(lab, fontsize=9.5, loc="left")
+                    a.text(t0, a.get_ylim()[1], tr(txt), fontsize=7, color=ADAPT, va="top")
+            a.set_xlabel(tr("time, s"))
+            a.set_title(tr(lab), fontsize=9.5, loc="left")
             a.legend(fontsize=7.5)
         # (f) trackers
         a = ax[1, 2]
         if mode != SOLAR_MODES[2]:
-            a.plot(f1["t"], f1["p_avail"], color=INK2, lw=0.8, ls=":", label="available (global MPP)")
+            a.plot(f1["t"], f1["p_avail"], color=INK2, lw=0.8, ls=":", label=tr("available (global MPP)"))
             for name, col in zip(TRACKERS, (SUN, "#3b5b7a", GOOD, GHOST)):
                 s = res["flights"][(p_key, mode, 1)][1]
                 a.plot(f1["t"], f1["P_" + name], color=col, lw=0.9,
-                       label=f"{SHORT[name]}  η {100 * s['eta_track'][name]:.1f} %")
+                       label=tr(f"{SHORT[name]}  η {100 * s['eta_track'][name]:.1f} %"))
             a.legend(fontsize=7.5)
-        a.set_title("MPPT: harvested power", fontsize=9.5, loc="left")
-        a.set_xlabel("time, s")
-        a.set_ylabel("W")
+        a.set_title(tr("MPPT: harvested power"), fontsize=9.5, loc="left")
+        a.set_xlabel(tr("time, s"))
+        a.set_ylabel(tr("W"))
         if self.sweep_data:
             self._draw_sweep()
         thr = res["throttle"]
         st = thr[0.0]
-        self.info.configure(text=f"ESC check: 100 % throttle on a full 3S pack draws {st['i_motor']:.1f} A static "
+        self.info.configure(text=tr(f"ESC check: 100 % throttle on a full 3S pack draws {st['i_motor']:.1f} A static "
                                  f"(ESC {v['esc_imax']:.0f} A) → keep THR_MAX ≤ {100 * thr['thr_for_esc']:.0f} % "
-                                 f"or use a smaller prop.   {NOTE_NO_RUDDER}")
+                                 f"or use a smaller prop.") + "   " + tr(NOTE_NO_RUDDER))
         self.canvas.draw_idle()
 
     def sweep(self):
@@ -366,10 +418,10 @@ class ResultsPage:
         a = self.fig.axes[1]
         a.clear()
         for (lab, ys), col in zip(out.items(), (GHOST, SUN, ADAPT)):
-            a.plot(hours, ys, color=col, lw=1.6, marker="o", ms=3, label=lab)
-        a.set_xlabel("take-off hour (local)")
-        a.set_ylabel("flight time, min")
-        a.set_title("Flight time vs take-off hour", fontsize=9.5, loc="left")
+            a.plot(hours, ys, color=col, lw=1.6, marker="o", ms=3, label=tr(lab))
+        a.set_xlabel(tr("take-off hour (local)"))
+        a.set_ylabel(tr("flight time, min"))
+        a.set_title(tr("Flight time vs take-off hour"), fontsize=9.5, loc="left")
         a.legend(fontsize=7.5)
 
 
@@ -380,10 +432,10 @@ class ParamPage:
         self.frame = ttk.Frame(parent)
         bar = ttk.Frame(self.frame, padding=(6, 4))
         bar.pack(side="top", fill="x")
-        ttk.Label(bar, text="Double-click a value to edit it, then press Calculate.").pack(side="left")
-        ttk.Button(bar, text="Reset to defaults", command=self.reset).pack(side="right")
-        ttk.Button(bar, text="Load…", command=self.load).pack(side="right", padx=4)
-        ttk.Button(bar, text="Save…", command=self.save).pack(side="right")
+        ttk.Label(bar, text=tr("Double-click a value to edit it, then press Calculate.")).pack(side="left")
+        ttk.Button(bar, text=tr("Reset to defaults"), command=self.reset).pack(side="right")
+        ttk.Button(bar, text=tr("Load…"), command=self.load).pack(side="right", padx=4)
+        ttk.Button(bar, text=tr("Save…"), command=self.save).pack(side="right")
         pw = ttk.PanedWindow(self.frame, orient="horizontal")
         pw.pack(fill="both", expand=True)
         left = ttk.Frame(pw)
@@ -392,20 +444,20 @@ class ParamPage:
         pw.add(right, weight=2)
         cols = ("value", "unit", "source")
         self.tree = ttk.Treeview(left, columns=cols, show="tree headings")
-        self.tree.heading("#0", text="parameter")
-        self.tree.column("#0", width=330)
+        self.tree.heading("#0", text=tr("parameter"))
+        self.tree.column("#0", width=390)
         for c, w in zip(cols, (150, 90, 330)):
-            self.tree.heading(c, text=c)
+            self.tree.heading(c, text=tr(c))
             self.tree.column(c, width=w, anchor="w")
         sb = ttk.Scrollbar(left, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.tree.pack(fill="both", expand=True)
         self.tree.bind("<Double-1>", self.edit)
-        ttk.Label(right, text="Mass budget (purchase list)", font=("Helvetica", 12, "bold")).pack(anchor="w", padx=6, pady=(6, 2))
+        ttk.Label(right, text=tr("Mass budget (purchase list)"), font=("Helvetica", 12, "bold")).pack(anchor="w", padx=6, pady=(6, 2))
         self.parts = ttk.Treeview(right, columns=("model", "g", "tenge", "src"), show="headings", height=16)
         for c, t, w in (("model", "part", 260), ("g", "g", 50), ("tenge", "₸", 70), ("src", "mass from", 160)):
-            self.parts.heading(c, text=t)
+            self.parts.heading(c, text=tr(t))
             self.parts.column(c, width=w, anchor="w")
         self.parts.pack(fill="both", expand=True, padx=6)
         self.mass_lab = ttk.Label(right, text="", font=(MONO, 11), justify="left")
@@ -414,10 +466,10 @@ class ParamPage:
     def refresh(self):
         self.tree.delete(*self.tree.get_children())
         for g, items in self.app.params.groups.items():
-            gid = self.tree.insert("", "end", text=g, open=True)
+            gid = self.tree.insert("", "end", text=tr(g), open=True)
             for p in items:
-                self.tree.insert(gid, "end", iid=p["key"], text=p["label"],
-                                 values=(fmt(p["value"]), p["unit"], p["source"]))
+                self.tree.insert(gid, "end", iid=p["key"], text=tr(p["label"]),
+                                 values=(tr(fmt(p["value"])), tr(p["unit"]), tr(p["source"])))
         self.parts.delete(*self.parts.get_children())
         v = self.app.params.values()
         total_price = 0
@@ -426,13 +478,13 @@ class ParamPage:
                 ps = PANEL_PRESETS[v["panel_set"]]
                 g = ps["n"] * ps["mass_each"]
             total_price += price
-            self.parts.insert("", "end", values=(f"{name}: {model}", f"{g:.0f}", f"{price:,}".replace(",", " "),
-                                                 ("solar · " if solar else "") + src))
+            self.parts.insert("", "end", values=(f"{tr(name)}: {tr(model)}", f"{g:.0f}", f"{price:,}".replace(",", " "),
+                                                 (tr("solar") + " · " if solar else "") + tr(src)))
         lines = []
         for mode in SOLAR_MODES:
             _r, m = mass_budget(v, mode)
-            lines.append(f"{mode:<26} {m * 1000:5.0f} g")
-        lines.append(f"{'purchase list total':<26} {total_price:,} ₸".replace(",", " "))
+            lines.append(f"{tr(mode):<30} {m * 1000:5.0f} {tr('g')}")
+        lines.append(f"{tr('purchase list total'):<30} " + f"{total_price:,} ₸".replace(",", " "))
         self.mass_lab.configure(text="\n".join(lines))
 
     def edit(self, e):
@@ -441,13 +493,14 @@ class ParamPage:
         if p is None:
             return
         top = tk.Toplevel(self.frame)
-        top.title(p["label"])
+        top.title(tr(p["label"]))
         top.transient(self.frame.winfo_toplevel())
-        ttk.Label(top, text=f"{p['label']} [{p['unit']}]", padding=8).pack()
+        ttk.Label(top, text=f"{tr(p['label'])} [{tr(p['unit'])}]", padding=8).pack()
         if "choices" in p:
-            var = tk.StringVar(value=p["value"])
-            ttk.OptionMenu(top, var, p["value"], *p["choices"]).pack(padx=10, pady=4)
+            pick = {"v": p["value"]}
+            option_menu(top, p["choices"], p["value"], lambda o: pick.update(v=o))[0].pack(padx=10, pady=4)
         else:
+            pick = None
             var = tk.StringVar(value=str(p["value"]))
             ent = ttk.Entry(top, textvariable=var, width=24)
             ent.pack(padx=10, pady=4)
@@ -455,17 +508,18 @@ class ParamPage:
             ent.select_range(0, "end")
 
         def ok(_e=None):
+            val = pick["v"] if pick else var.get()
             try:
-                self.app.params.set(key, var.get())
+                self.app.params.set(key, val)
             except ValueError:
-                messagebox.showerror("Value", "Not a number", parent=top)
+                messagebox.showerror(tr("Value"), tr("Not a number"), parent=top)
                 return
-            if key == "panel_set" and not var.get().startswith("Wing"):
-                self.app.sel["panel"] = var.get()
+            if key == "panel_set" and not val.startswith("Wing"):
+                self.app.sel["panel"] = val
             top.destroy()
             self.refresh()
             self.app.update_note()
-            self.app.status.configure(text="value changed: press Calculate")
+            self.app.status.configure(text=tr("value changed: press Calculate"))
         ttk.Button(top, text="OK", command=ok).pack(pady=8)
         top.bind("<Return>", ok)
 
@@ -501,43 +555,43 @@ class ComparePage:
         self.frame = ttk.Frame(parent)
         bar = ttk.Frame(self.frame, padding=(6, 4))
         bar.pack(side="top", fill="x")
-        ttk.Label(bar, text="★ best, red = worst.  Click a row to show that case in the animation.").pack(side="left")
-        ttk.Button(bar, text="Export CSV…", command=self.export).pack(side="right")
+        ttk.Label(bar, text=tr("★ best, red = worst.  Click a row to show that case in the animation.")).pack(side="left")
+        ttk.Button(bar, text=tr("Export CSV…"), command=self.export).pack(side="right")
         cols = ("solar", "mppt", "ap", "mass", "load", "eta", "esun", "time", "diff")
         heads = ("solar parts", "MPPT", "autopilot", "mass, g", "load, W", "MPPT η, %", "solar, Wh", "flight, min",
                  "vs no solar")
         self.tree = ttk.Treeview(self.frame, columns=cols, show="tree headings", height=11)
-        self.tree.heading("#0", text="case")
+        self.tree.heading("#0", text=tr("case"))
         self.tree.column("#0", width=230)
         for c, h, w in zip(cols, heads, (190, 70, 150, 70, 70, 80, 80, 90, 90)):
-            self.tree.heading(c, text=h)
+            self.tree.heading(c, text=tr(h))
             self.tree.column(c, width=w, anchor="e" if c not in ("solar", "mppt", "ap") else "w")
         self.tree.tag_configure("best", foreground=GOOD)
         self.tree.tag_configure("worst", foreground=BAD)
         self.tree.pack(fill="x", padx=6)
         self.tree.bind("<<TreeviewSelect>>", self.pick)
-        ttk.Label(self.frame, text="Autopilot on the detailed window (cost terms as MR2 eq. 30-31; lower is better)",
+        ttk.Label(self.frame, text=tr("Autopilot on the detailed window (cost terms as MR2 eq. 30-31; lower is better)"),
                   font=("Helvetica", 12, "bold")).pack(anchor="w", padx=6, pady=(10, 2))
         cols2 = ("track", "effort", "alt", "xt", "spd", "load", "dt", "de")
         heads2 = ("tracking", "effort", "RMS alt, m", "RMS radial, m", "RMS speed, m/s", "load, W", "tracking vs PID",
                   "effort vs PID")
-        self.tree2 = ttk.Treeview(self.frame, columns=cols2, show="tree headings", height=8)
-        self.tree2.heading("#0", text="flight")
+        self.tree2 = ttk.Treeview(self.frame, columns=cols2, show="tree headings", height=9)
+        self.tree2.heading("#0", text=tr("flight"))
         self.tree2.column("#0", width=380)
         for c, h in zip(cols2, heads2):
-            self.tree2.heading(c, text=h)
+            self.tree2.heading(c, text=tr(h))
             self.tree2.column(c, width=100, anchor="e")
         self.tree2.tag_configure("ref", foreground=INK2)
         self.tree2.pack(fill="x", padx=6)
-        ttk.Label(self.frame, text="MPPT trackers on the same light (detailed window, PID + MFAC flight)",
+        ttk.Label(self.frame, text=tr("MPPT trackers on the same light (detailed window, PID + MFAC flight)"),
                   font=("Helvetica", 12, "bold")).pack(anchor="w", padx=6, pady=(10, 2))
         cols3 = ("panels", "avail", "harv", "eta", "n")
         self.tree3 = ttk.Treeview(self.frame, columns=cols3, show="tree headings", height=8)
-        self.tree3.heading("#0", text="tracker")
+        self.tree3.heading("#0", text=tr("tracker"))
         self.tree3.column("#0", width=220)
         for c, h, w in zip(cols3, ("panels", "available, W", "harvested, W", "tracking η, %", "searches"),
                            (300, 100, 100, 100, 80)):
-            self.tree3.heading(c, text=h)
+            self.tree3.heading(c, text=tr(h))
             self.tree3.column(c, width=w, anchor="e" if c != "panels" else "w")
         self.tree3.tag_configure("best", foreground=GOOD)
         self.tree3.pack(fill="x", padx=6)
@@ -554,8 +608,8 @@ class ComparePage:
         for i, c in enumerate(cs):
             tag = ("best",) if c["t_end"] == tmax else ("worst",) if c["t_end"] == tmin else ()
             star = " ★" if c["t_end"] == tmax else ""
-            self.tree.insert("", "end", iid=str(i), text=c["label"] + star, tags=tag, values=(
-                c["mode"], SHORT.get(c["tracker"], c["tracker"]), c["autopilot"], f"{c['mass'] * 1000:.0f}",
+            self.tree.insert("", "end", iid=str(i), text=tr(c["label"]) + star, tags=tag, values=(
+                tr(c["mode"]), SHORT.get(c["tracker"], c["tracker"]), c["autopilot"], f"{c['mass'] * 1000:.0f}",
                 f"{c['p_load']:.1f}", f"{100 * c['eta']:.1f}" if c["eta"] else "–", f"{c['e_sun']:.2f}",
                 f"{c['t_end'] / 60:.1f}", f"{(c['t_end'] - base) / 60:+.1f}"))
         v = res["values"]
@@ -567,11 +621,11 @@ class ComparePage:
             for lab, ss in (("ArduPilot PID", s), ("PID + MFAC", s1)):
                 dt = "" if ss is s else f"{100 * (ss['tracking'] / s['tracking'] - 1):+.1f} %"
                 de = "" if ss is s else f"{100 * (ss['effort'] / s['effort'] - 1):+.1f} %"
-                self.tree2.insert("", "end", text=f"{name} · {lab} · {ss['mass'] * 1000:.0f} g", values=(
+                self.tree2.insert("", "end", text=tr(f"{name} · {lab} · {ss['mass'] * 1000:.0f} g"), values=(
                     f"{ss['tracking']:.2f}", f"{ss['effort']:.1f}", f"{ss['rms_alt']:.2f}", f"{ss['rms_xtrack']:.2f}",
                     f"{ss['rms_spd']:.2f}", f"{ss['p_load']:.1f}", dt, de))
         for lab, a, b in MR2_REF:
-            self.tree2.insert("", "end", text=lab, tags=("ref",), values=("", "", "", "", "", "", a, b))
+            self.tree2.insert("", "end", text=tr(lab), tags=("ref",), values=("", "", "", "", "", "", a, b))
         for panel in (v["panel_set"], C60):
             key = (panel, SOLAR_MODES[0], 1)
             if key not in res["flights"]:
@@ -581,7 +635,7 @@ class ComparePage:
             for name in TRACKERS:
                 e = s["eta_track"][name]
                 self.tree3.insert("", "end", text=SHORT[name], tags=("best",) if e == best else (), values=(
-                    "C60 wing (what-if)" if panel == C60 else "purchased 4 x 0.55 W", f"{s['p_avail']:.2f}",
+                    tr(PANEL_NAMES[panel == C60]), f"{s['p_avail']:.2f}",
                     f"{s['harvest'][name]:.2f}", f"{100 * e:.1f}", s["searches"].get(name, 0)))
 
     def pick(self, _e):
@@ -593,7 +647,7 @@ class ComparePage:
         if c["tracker"] in TRACKERS:
             self.app.sel["tracker"] = c["tracker"]
         for k in ("mode", "panel", "tracker", "ap"):
-            self.app.vars[k].set(self.app._sel_label(k))
+            self.app.vars[k].set(tr(self.app._sel_label(k)))
         self.app.show("Animation")
 
     def export(self):
@@ -619,8 +673,8 @@ class ReportPage:
         self.frame = ttk.Frame(parent)
         bar = ttk.Frame(self.frame, padding=(6, 4))
         bar.pack(side="top", fill="x")
-        ttk.Button(bar, text="Export TXT…", command=self.export).pack(side="right")
-        ttk.Button(bar, text="Export window CSV…", command=self.export_csv).pack(side="right", padx=4)
+        ttk.Button(bar, text=tr("Export TXT…"), command=self.export).pack(side="right")
+        ttk.Button(bar, text=tr("Export window CSV…"), command=self.export_csv).pack(side="right", padx=4)
         self.txt = tk.Text(self.frame, wrap="none", font=(MONO, 11), background=PAPER, foreground=INK,
                            borderwidth=0, padx=12, pady=8)
         sb = ttk.Scrollbar(self.frame, orient="vertical", command=self.txt.yview)
@@ -631,79 +685,89 @@ class ReportPage:
     def report(self):
         res = self.app.res
         if res is None:
-            return self.error or "No result yet."
+            return self.error or tr("No result yet.")
         v = res["values"]
         L = []
-        L.append("SOLAR FLYING WING · LOITER AROUND HOME · CALCULATION REPORT")
+
+        def add(key, **kw):
+            L.append(tf(key, **kw))
+
+        def names(panel, mode):
+            return "no solar parts" if mode == SOLAR_MODES[2] else "C60 wing" if panel == C60 else "purchased panels"
+        add("SOLAR FLYING WING · LOITER AROUND HOME · CALCULATION REPORT")
         L.append("=" * 72)
-        L.append("\n1. Aircraft and mass budget")
+        add("\n1. Aircraft and mass budget")
         for mode in SOLAR_MODES:
             rows, m = mass_budget(v, mode)
-            L.append(f"  {mode}: {m * 1000:.0f} g")
+            add("  {mode}: {g:.0f} g", mode=tr(mode), g=m * 1000)
         rows, m = mass_budget(v, SOLAR_MODES[0])
         for name, model, g, src in rows:
-            L.append(f"    {name:<24} {g:6.0f} g   {model}  [{src}]")
+            add("    {name:<24} {g:6.0f} g   {model}  [{src}]", name=tr(name), g=g, model=tr(model), src=tr(src))
         AR = v["span"] ** 2 / v["area"]
-        L.append(f"  wing: span {v['span']} m, area {v['area']} m², AR = b²/S = {AR:.2f}, "
-                 f"CLα = 2πAR/(2+√(AR²+4)) = {2 * math.pi * AR / (2 + math.sqrt(AR * AR + 4)):.2f} /rad")
-        L.append(f"  {NOTE_NO_RUDDER}")
-        L.append("\n2. Trim and power at the loiter (detailed window means)")
+        add("  wing: span {b} m, area {S} m², AR = b²/S = {AR:.2f}, CLα = 2πAR/(2+√(AR²+4)) = {cla:.2f} /rad",
+            b=v["span"], S=v["area"], AR=AR, cla=2 * math.pi * AR / (2 + math.sqrt(AR * AR + 4)))
+        L.append("  " + tr(NOTE_NO_RUDDER))
+        add("\n2. Trim and power at the loiter (detailed window means)")
         for (panel, mode, ai), (_a, s) in res["flights"].items():
-            name = "no solar parts" if mode == SOLAR_MODES[2] else ("C60 wing" if panel == C60 else "purchased panels")
-            L.append(f"  {name:<18} {AUTOPILOTS[ai]:<22} m = {s['mass'] * 1000:4.0f} g  ρ = {s['rho']:.3f} kg/m³  "
-                     f"α_trim = {s['alpha_trim']:.1f}°  D_trim = {s['drag_trim']:.2f} N  P_load = {s['p_load']:.1f} W")
+            add("  {name:<18} {ap:<22} m = {m:4.0f} g  ρ = {rho:.3f} kg/m³  α_trim = {a:.1f}°  D_trim = {D:.2f} N  "
+                "P_load = {P:.1f} W", name=tr(names(panel, mode)), ap=AUTOPILOTS[ai], m=s["mass"] * 1000, rho=s["rho"],
+                a=s["alpha_trim"], D=s["drag_trim"], P=s["p_load"])
         thr = res["throttle"]
-        L.append("\n3. ESC check (full 3S pack, 100 % throttle)")
+        add("\n3. ESC check (full 3S pack, 100 % throttle)")
         for V, d in ((0.0, thr[0.0]), (v["v_cruise"], thr[v["v_cruise"]])):
-            L.append(f"  V = {V:4.1f} m/s: thrust {d['thrust']:.2f} N, motor {d['i_motor']:.1f} A, battery {d['i_bat']:.1f} A, "
-                     f"{d['rpm']:.0f} rpm, {d['p_in']:.0f} W")
-        L.append(f"  ESC rating {v['esc_imax']:.0f} A -> THR_MAX ≤ {100 * thr['thr_for_esc']:.0f} % on this prop")
-        L.append("\n4. Autopilot (ArduPlane LOITER, L1 + TECS + rate loops, MFAC per MR2)")
+            add("  V = {V:4.1f} m/s: thrust {T:.2f} N, motor {im:.1f} A, battery {ib:.1f} A, {rpm:.0f} rpm, {P:.0f} W",
+                V=V, T=d["thrust"], im=d["i_motor"], ib=d["i_bat"], rpm=d["rpm"], P=d["p_in"])
+        add("  ESC rating {i:.0f} A -> THR_MAX ≤ {thr:.0f} % on this prop", i=v["esc_imax"], thr=100 * thr["thr_for_esc"])
+        add("\n4. Autopilot (ArduPlane LOITER, L1 + TECS + rate loops, MFAC per MR2)")
         L.append("  L1: a = ω² e_r + 2ζω ė_r + V_t²/R,  ω = 2π/NAVL1_PERIOD;  φ_c = atan(a/g)")
         L.append("  TECS: δ_t = T_ff + K(E_T,c − E_T + THR_DAMP·Ė_err) + I;  θ_c = (Ė_B,dem + I + PTCH_DAMP·ΔĖ_B)/(V g)")
         L.append("  MFAC: Δu = φ̂₃/(λ+φ̂₃²)[ρ(y_d − y) − ρφ̂₁Δy(k) − ρφ̂₂Δy(k−1)], u = u_PID + σ u_MFAC")
         for (panel, mode, ai), (_a, s) in res["flights"].items():
             if ai == 1:
                 s0 = res["flights"][(panel, mode, 0)][1]
-                L.append(f"  {('no solar' if mode == SOLAR_MODES[2] else 'C60' if panel == C60 else 'panels'):<9} "
-                         f"tracking {s0['tracking']:.2f} -> {s['tracking']:.2f} ({100 * (s['tracking'] / s0['tracking'] - 1):+.0f} %), "
-                         f"effort {s0['effort']:.1f} -> {s['effort']:.1f} ({100 * (s['effort'] / s0['effort'] - 1):+.0f} %), "
-                         f"RMS alt {s0['rms_alt']:.2f} -> {s['rms_alt']:.2f} m, load {s0['p_load']:.1f} -> {s['p_load']:.1f} W")
-        L.append("\n5. MPPT (4 A buck, window V_bat + headroom ... V_oc)")
-        L.append("  HBWO start: X_op = ub + lb − X; X_ad = X_op if r < α; z ← μz(1−z); X = X_ad if r9 < β else lb+(ub−lb)z")
+                add("  {name:<9} tracking {t0:.2f} -> {t1:.2f} ({dt:+.0f} %), effort {e0:.1f} -> {e1:.1f} ({de:+.0f} %), "
+                    "RMS alt {a0:.2f} -> {a1:.2f} m, load {p0:.1f} -> {p1:.1f} W",
+                    name=tf("no solar" if mode == SOLAR_MODES[2] else "C60" if panel == C60 else "panels"),
+                    t0=s0["tracking"], t1=s["tracking"], dt=100 * (s["tracking"] / s0["tracking"] - 1),
+                    e0=s0["effort"], e1=s["effort"], de=100 * (s["effort"] / s0["effort"] - 1),
+                    a0=s0["rms_alt"], a1=s["rms_alt"], p0=s0["p_load"], p1=s["p_load"])
+        add("\n5. MPPT (4 A buck, window V_bat + headroom ... V_oc)")
+        add("  HBWO start: X_op = ub + lb − X; X_ad = X_op if r < α; z ← μz(1−z); X = X_ad if r9 < β else lb+(ub−lb)z")
         for panel in (v["panel_set"], C60):
             s = res["flights"][(panel, SOLAR_MODES[0], 1)][1]
-            L.append(f"  {'C60 wing' if panel == C60 else 'purchased'}: available {s['p_avail']:.2f} W")
+            add("  {name}: available {p:.2f} W", name=tf("C60 wing" if panel == C60 else "purchased"), p=s["p_avail"])
             for k, e in s["eta_track"].items():
-                L.append(f"     {k:<24} η = {100 * e:5.1f} %  searches {s['searches'].get(k, 0)}")
-        L.append("\n6. Endurance (until the battery reserve)")
+                add("     {name:<24} η = {eta:5.1f} %  searches {n}", name=tr(k), eta=100 * e, n=s["searches"].get(k, 0))
+        add("\n6. Endurance (until the battery reserve)")
         for c in res["cases"]:
-            L.append(f"  {c['label']:<28} {SHORT.get(c['tracker'], c['tracker']):<5} {c['autopilot']:<22} "
-                     f"{c['t_end'] / 60:6.1f} min   solar {c['e_sun']:.2f} Wh   load {c['p_load']:.1f} W")
+            add("  {name:<28} {trk:<5} {ap:<22} {t:6.1f} min   solar {e:.2f} Wh   load {p:.1f} W", name=tr(c["label"]),
+                trk=SHORT.get(c["tracker"], c["tracker"]), ap=c["autopilot"], t=c["t_end"] / 60, e=c["e_sun"], p=c["p_load"])
         sr = self.app.stab_res
-        L.append("\n7. Pitch stabilisation: fuzzy pilot of the bachelor coursework (СРС1 ИСУТП)")
+        add("\n7. Pitch stabilisation: fuzzy pilot of the bachelor coursework (СРС1 ИСУТП)")
         if sr is None:
-            L.append("  open the Stabilisation page to run it")
+            add("  open the Stabilisation page to run it")
         else:
             from . import stab
             for c, au in sr["audit"].items():
-                L.append(f"  {c:<32} {au['n_rules']} rules, {au['unique']} unique, "
-                         f"{au['total'] - len(au['missing'])} of {au['total']} input combinations covered")
-            L.append("  spot checks: inputs [α, γ, vz, disturbance] -> [Δθ, rate]")
+                add("  {name:<32} {n} rules, {u} unique, {c} of {tot} input combinations covered", name=tr(c),
+                    n=au["n_rules"], u=au["unique"], c=au["total"] - len(au["missing"]), tot=au["total"])
+            add("  spot checks: inputs [α, γ, vz, disturbance] -> [Δθ, rate]")
             for name, d in sr["tests"].items():
-                rep = f"report {d['report'][0]:+.2f} {d['report'][1]:+.2f}  " if d["report"] else ""
-                L.append(f"    {name:<46} {str(d['x']):<18} {rep}as submitted {d['original'][0]:+.2f} "
-                         f"{d['original'][1]:+.2f}  corrected {d['corrected'][0]:+.2f} {d['corrected'][1]:+.2f}")
-            L.append("  flights (RMS γ, share of time |γ| < 3°, max α, min V, Δh, time above the stall angle)")
+                rep = tf("report {a:+.2f} {b:+.2f}  ", a=d["report"][0], b=d["report"][1]) if d["report"] else ""
+                add("    {name:<46} {x:<18} {rep}as submitted {a:+.2f} {b:+.2f}  corrected {c:+.2f} {d:+.2f}",
+                    name=tr(name), x=str(d["x"]), rep=rep, a=d["original"][0], b=d["original"][1],
+                    c=d["corrected"][0], d=d["corrected"][1])
+            add("  flights (RMS γ, share of time |γ| < 3°, max α, min V, Δh, time above the stall angle)")
             for (si, c), (_a, sm) in sr["runs"].items():
-                L.append(f"    {stab.SCENARIOS[si][0][:38]:<38} {stab.SHORT_C[c]:<20} {sm['rms_gam']:5.1f}° "
-                         f"{100 * sm['band']:4.0f} %  {sm['max_alpha']:5.1f}°  {sm['min_V']:5.1f} m/s  "
-                         f"{sm['dh']:+6.1f} m  {sm['stall']:4.1f} s")
-        L.append("\n8. Inputs")
+                add("    {scen:<38} {c:<20} {rms:5.1f}° {band:4.0f} %  {amax:5.1f}°  {vmin:5.1f} m/s  {dh:+6.1f} m  "
+                    "{stall:4.1f} s", scen=tr(stab.SCENARIOS[si][0]), c=tr(stab.SHORT_C[c]), rms=sm["rms_gam"],
+                    band=100 * sm["band"], amax=sm["max_alpha"], vmin=sm["min_V"], dh=sm["dh"], stall=sm["stall"])
+        add("\n8. Inputs")
         for g, items in self.app.params.groups.items():
-            L.append(f"  [{g}]")
+            L.append(f"  [{tr(g)}]")
             for p in items:
-                L.append(f"    {p['label']:<48} {fmt(p['value']):>12} {p['unit']:<10} {p['source']}")
+                add("    {label:<48} {val:>12} {unit:<10} {src}", label=tr(p["label"]), val=tr(fmt(p["value"])),
+                    unit=tr(p["unit"]), src=tr(p["source"]))
         return "\n".join(L)
 
     def refresh(self):
